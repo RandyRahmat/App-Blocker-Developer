@@ -47,6 +47,7 @@ export function ScheduleFormModal({
   const [endHour, setEndHour] = useState('17');
   const [endMin, setEndMin] = useState('00');
   const [blockShortFeeds, setBlockShortFeeds] = useState(true);
+  const [targetMode, setTargetMode] = useState<'selected' | 'all'>('selected');
   const [targetPackages, setTargetPackages] = useState<string[]>([]);
   const [appSearch, setAppSearch] = useState('');
   const [timeError, setTimeError] = useState<string | null>(null);
@@ -63,7 +64,9 @@ export function ScheduleFormModal({
       setEndHour(String(Math.floor(editingSchedule.endMinuteOfDay / 60)).padStart(2, '0'));
       setEndMin(String(editingSchedule.endMinuteOfDay % 60).padStart(2, '0'));
       setBlockShortFeeds(editingSchedule.blockShortFeeds);
-      setTargetPackages(editingSchedule.targetPackages ?? []);
+      const pkgs = editingSchedule.targetPackages ?? [];
+      setTargetPackages(pkgs);
+      setTargetMode(pkgs.length > 0 ? 'selected' : 'all');
       return;
     }
 
@@ -75,6 +78,7 @@ export function ScheduleFormModal({
     setEndMin('00');
     setBlockShortFeeds(true);
     setTargetPackages([]);
+    setTargetMode('selected');
   }, [visible, editingSchedule]);
 
   const selectedPkgSet = useMemo(() => new Set(targetPackages), [targetPackages]);
@@ -127,6 +131,10 @@ export function ScheduleFormModal({
       setTimeError('Jam mulai dan selesai tidak boleh sama.');
       return;
     }
+    if (targetMode === 'selected' && targetPackages.length === 0) {
+      setTimeError('Pilih minimal 1 aplikasi untuk diblokir mutlak, atau ubah ke "Semua App Berbatas".');
+      return;
+    }
     setTimeError(null);
     onSave(
       {
@@ -136,7 +144,7 @@ export function ScheduleFormModal({
         startMinuteOfDay: sMin,
         endMinuteOfDay: eMin,
         blockShortFeeds,
-        targetPackages,
+        targetPackages: targetMode === 'all' ? [] : targetPackages,
         isActive: editingSchedule ? editingSchedule.isActive : true,
       },
       editingSchedule?.id,
@@ -149,7 +157,7 @@ export function ScheduleFormModal({
       visible={visible}
       onClose={onClose}
       title={editingSchedule ? 'Edit Jadwal Fokus' : 'Tambah Jadwal Fokus'}
-      subtitle="Kunci otomatis aplikasi terpantau & Short Feeds sesuai jam rutin"
+      subtitle="Blokir mutlak aplikasi pilihan & Short Feeds pada rentang jam tertentu"
       icon="calendar-outline"
       headerRight={
         editingSchedule && onDelete ? (
@@ -297,66 +305,130 @@ export function ScheduleFormModal({
 
         <View style={styles.fieldGroup}>
           <View style={styles.targetHeaderRow}>
-            <Text style={styles.label}>Aplikasi Target Jadwal</Text>
-            {targetPackages.length > 0 ? (
+            <Text style={styles.label}>Aplikasi Diblokir Mutlak Saat Jadwal</Text>
+            {targetMode === 'selected' && targetPackages.length > 0 ? (
               <Pressable onPress={() => setTargetPackages([])} hitSlop={8}>
                 <Text style={styles.resetTargetsText}>Reset ({targetPackages.length})</Text>
               </Pressable>
             ) : null}
           </View>
+
+          <View style={styles.targetModeRow}>
+            <Pressable
+              style={[
+                styles.targetModeChip,
+                targetMode === 'selected' && styles.targetModeChipActive,
+              ]}
+              onPress={() => {
+                triggerSubtleFeedback(8);
+                setTimeError(null);
+                setTargetMode('selected');
+              }}
+            >
+              <Ionicons
+                name="lock-closed-outline"
+                size={14}
+                color={targetMode === 'selected' ? colors.primary : colors.textMuted}
+              />
+              <Text
+                style={[
+                  styles.targetModeText,
+                  targetMode === 'selected' && styles.targetModeTextActive,
+                ]}
+              >
+                Aplikasi Pilihan{targetPackages.length > 0 ? ` (${targetPackages.length})` : ''}
+              </Text>
+            </Pressable>
+
+            <Pressable
+              style={[
+                styles.targetModeChip,
+                targetMode === 'all' && styles.targetModeChipActive,
+              ]}
+              onPress={() => {
+                triggerSubtleFeedback(8);
+                setTimeError(null);
+                setTargetMode('all');
+              }}
+            >
+              <Ionicons
+                name="apps-outline"
+                size={14}
+                color={targetMode === 'all' ? colors.primary : colors.textMuted}
+              />
+              <Text
+                style={[
+                  styles.targetModeText,
+                  targetMode === 'all' && styles.targetModeTextActive,
+                ]}
+              >
+                Semua App Berbatas
+              </Text>
+            </Pressable>
+          </View>
+
           <Text style={styles.targetHelper}>
-            {targetPackages.length === 0
-              ? 'Kosongkan untuk mengunci semua aplikasi yang punya batas harian aktif, atau centang aplikasi tertentu di bawah (mis. Mobile Legends, Instagram).'
-              : `${targetPackages.length} aplikasi dipilih untuk dikunci total selama jadwal berlangsung.`}
+            {targetMode === 'all'
+              ? 'Semua aplikasi yang memiliki aturan aktif akan dikunci mutlak selama rentang jam jadwal ini.'
+              : targetPackages.length === 0
+                ? 'Centang beberapa aplikasi di bawah (mis. Instagram, TikTok, Honor of Kings) agar diblokir mutlak pada jam jadwal ini.'
+                : `${targetPackages.length} aplikasi dipilih akan diblokir mutlak setiap jam jadwal berlangsung.`}
           </Text>
 
-          <View style={styles.searchBox}>
-            <Ionicons name="search-outline" size={16} color={colors.textMuted} />
-            <TextInput
-              value={appSearch}
-              onChangeText={setAppSearch}
-              placeholder="Cari aplikasi yang terinstal..."
-              placeholderTextColor={colors.textMuted}
-              style={styles.searchInput}
-            />
-            {appSearch.length > 0 ? (
-              <Pressable onPress={() => setAppSearch('')} hitSlop={8}>
-                <Ionicons name="close-circle" size={16} color={colors.textMuted} />
-              </Pressable>
-            ) : null}
-          </View>
+          {targetMode === 'selected' ? (
+            <>
+              <View style={styles.searchBox}>
+                <Ionicons name="search-outline" size={16} color={colors.textMuted} />
+                <TextInput
+                  value={appSearch}
+                  onChangeText={setAppSearch}
+                  placeholder="Cari aplikasi yang terinstal..."
+                  placeholderTextColor={colors.textMuted}
+                  style={styles.searchInput}
+                />
+                {appSearch.length > 0 ? (
+                  <Pressable onPress={() => setAppSearch('')} hitSlop={8}>
+                    <Ionicons name="close-circle" size={16} color={colors.textMuted} />
+                  </Pressable>
+                ) : null}
+              </View>
 
-          <View style={styles.appCheckList}>
-            {filteredApps.map((app) => {
-              const selected = selectedPkgSet.has(app.packageName);
-              return (
-                <Pressable
-                  key={app.packageName}
-                  style={[styles.appCheckRow, selected && styles.appCheckRowSelected]}
-                  onPress={() => toggleTargetApp(app.packageName)}
-                >
-                  <View style={styles.appCheckLeft}>
-                    <AppBadgeIcon
-                      iconName={app.iconName}
-                      color={app.color}
-                      iconUri={app.iconUri}
-                      size={32}
-                      iconSize={16}
-                      borderRadius={9}
-                    />
-                    <Text style={styles.appCheckName} numberOfLines={1}>
-                      {app.appName}
-                    </Text>
-                  </View>
-                  <Ionicons
-                    name={selected ? 'checkbox' : 'square-outline'}
-                    size={20}
-                    color={selected ? colors.primary : colors.textMuted}
-                  />
-                </Pressable>
-              );
-            })}
-          </View>
+              <View style={styles.appCheckList}>
+                {filteredApps.map((app) => {
+                  const selected = selectedPkgSet.has(app.packageName);
+                  return (
+                    <Pressable
+                      key={app.packageName}
+                      style={[styles.appCheckRow, selected && styles.appCheckRowSelected]}
+                      onPress={() => {
+                        setTimeError(null);
+                        toggleTargetApp(app.packageName);
+                      }}
+                    >
+                      <View style={styles.appCheckLeft}>
+                        <AppBadgeIcon
+                          iconName={app.iconName}
+                          color={app.color}
+                          iconUri={app.iconUri}
+                          size={32}
+                          iconSize={16}
+                          borderRadius={9}
+                        />
+                        <Text style={styles.appCheckName} numberOfLines={1}>
+                          {app.appName}
+                        </Text>
+                      </View>
+                      <Ionicons
+                        name={selected ? 'checkbox' : 'square-outline'}
+                        size={20}
+                        color={selected ? colors.primary : colors.textMuted}
+                      />
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </>
+          ) : null}
         </View>
       </BottomSheetScrollView>
     </BottomSheetModal>
@@ -531,6 +603,36 @@ const createStyles = (colors: ThemeColors) =>
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
+    },
+    targetModeRow: {
+      flexDirection: 'row',
+      gap: 8,
+    },
+    targetModeChip: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 6,
+      paddingVertical: 9,
+      paddingHorizontal: 10,
+      borderRadius: 11,
+      backgroundColor: colors.surfaceElevated,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    targetModeChipActive: {
+      backgroundColor: colors.primaryLight,
+      borderColor: colors.primary,
+    },
+    targetModeText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: colors.textMuted,
+    },
+    targetModeTextActive: {
+      color: colors.primary,
+      fontWeight: '700',
     },
     resetTargetsText: {
       fontSize: 12,

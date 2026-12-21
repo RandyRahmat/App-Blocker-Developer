@@ -209,6 +209,7 @@ function AppShell() {
     toggleWebsiteRule,
     deleteWebsiteRule,
     upsertSchedule,
+    syncAppSchedules,
     toggleSchedule,
     deleteSchedule,
     upsertGroup,
@@ -426,29 +427,45 @@ function AppShell() {
   }, [state.masterEnabled, requestCommitmentAuthorization, toggleMasterShield, showToast]);
 
   const handleSaveAppRule = useCallback(
-    (input: NewAppLimitRuleInput, editingId?: string) => {
+    (input: NewAppLimitRuleInput, editingId?: string, afterSave?: () => void) => {
       const prevRule = editingId
         ? state.appRules.find((r) => r.id === editingId)
         : state.appRules.find((r) => r.packageName === input.packageName);
 
-      // If user is increasing quota limit on an active rule, protect via commitment gate
-      if (prevRule && prevRule.isActive && input.dailyLimitMinutes > prevRule.dailyLimitMinutes) {
+      const relaxingAlwaysBlock = Boolean(prevRule?.alwaysBlocked && !input.alwaysBlocked);
+      const raisingQuota = Boolean(
+        prevRule &&
+          !prevRule.alwaysBlocked &&
+          !input.alwaysBlocked &&
+          input.dailyLimitMinutes > prevRule.dailyLimitMinutes,
+      );
+
+      // If user is relaxing an active rule (unlocking absolute block or raising quota), protect via commitment gate
+      if (prevRule && prevRule.isActive && (relaxingAlwaysBlock || raisingQuota)) {
         requestCommitmentAuthorization(
-          `Menaikkan kuota ${input.appName} dari ${prevRule.dailyLimitMinutes}m ke ${input.dailyLimitMinutes}m`,
+          relaxingAlwaysBlock
+            ? `Mengubah Blokir Mutlak ${input.appName} menjadi aturan lain`
+            : `Menaikkan kuota ${input.appName} dari ${prevRule.dailyLimitMinutes}m ke ${input.dailyLimitMinutes}m`,
           () => {
             upsertAppRule(input, editingId);
-            showToast(`Kuota ${input.appName} diperbarui`, 'info');
+            afterSave?.();
+            showToast(`Aturan ${input.appName} diperbarui`, 'info');
           },
         );
         return;
       }
 
       upsertAppRule(input, editingId);
+      afterSave?.();
       triggerSuccessFeedback();
       showToast(
         editingId
           ? `Aturan ${input.appName} diperbarui`
-          : `Batas ${input.appName} diaktifkan`,
+          : input.alwaysBlocked
+            ? `Blokir mutlak ${input.appName} diaktifkan`
+            : afterSave
+              ? `Blokir terjadwal ${input.appName} diaktifkan`
+              : `Batas ${input.appName} diaktifkan`,
         'success',
       );
     },
@@ -886,6 +903,7 @@ function AppShell() {
                 quickFocusRemainingMs={quickFocusRemainingMs}
                 appRules={visibleAppRules}
                 groups={state.groups}
+                schedules={state.schedules}
                 installedApps={installedApps}
                 shortFeedPlatforms={visibleShortFeedPlatforms}
                 shortFeedRules={state.shortFeedRules}
@@ -1107,9 +1125,11 @@ function AppShell() {
         installedApps={installedApps}
         refreshingApps={refreshingApps}
         existingRules={visibleAppRules}
+        schedules={state.schedules}
         editingRule={editingRule}
         onRefreshApps={() => void refreshInstalledApps()}
         onSave={handleSaveAppRule}
+        onSyncAppSchedules={syncAppSchedules}
         onDelete={handleDeleteAppRule}
         onClose={() => {
           setRuleBuilderVisible(false);

@@ -13,11 +13,13 @@ import {
   AppLimitGroup,
   AppLimitRule,
   DailyFocusLog,
+  FocusSchedule,
   InstalledAppInfo,
   QuickFocusSession,
   ShortFeedPlatformId,
   ShortFeedRule,
 } from '../types/blocker';
+import { isScheduleActiveNow } from '../utils/timeFormat';
 
 interface FocusDashboardScreenProps {
   masterEnabled: boolean;
@@ -35,6 +37,7 @@ interface FocusDashboardScreenProps {
   quickFocusRemainingMs: number;
   appRules: AppLimitRule[];
   groups: AppLimitGroup[];
+  schedules: FocusSchedule[];
   installedApps: InstalledAppInfo[];
   shortFeedPlatforms: ShortFeedPlatformMeta[];
   shortFeedRules: ShortFeedRule[];
@@ -70,6 +73,7 @@ export function FocusDashboardScreen({
   quickFocusRemainingMs,
   appRules,
   groups,
+  schedules,
   installedApps,
   shortFeedPlatforms,
   shortFeedRules,
@@ -308,6 +312,16 @@ export function FocusDashboardScreen({
             const memberGroupNames = groups
               .filter((g) => g.isActive && g.packageNames.includes(rule.packageName))
               .map((g) => g.name);
+            const matchingSchedules = schedules.filter(
+              (s) => s.isActive && s.targetPackages.includes(rule.packageName),
+            );
+            const scheduleNames = matchingSchedules.map((s) => s.title);
+            const isScheduledNow = schedules.some(
+              (s) =>
+                isScheduleActiveNow(s) &&
+                (s.targetPackages.includes(rule.packageName) ||
+                  (s.targetPackages.length === 0 && rule.isActive)),
+            );
             return (
               <AppLimitCard
                 key={rule.id}
@@ -316,6 +330,8 @@ export function FocusDashboardScreen({
                 opensToday={todayLog.opensByPkg[rule.packageName] ?? 0}
                 cooldownUntilMs={todayLog.cooldownUntilByPkg?.[rule.packageName] ?? 0}
                 groupNames={memberGroupNames}
+                scheduleNames={scheduleNames}
+                isScheduledNow={isScheduledNow}
                 onPressEdit={onEditAppRule}
                 onToggleActive={onToggleAppRule}
               />

@@ -194,16 +194,19 @@ export async function saveNotificationSettings(
 const PACKAGE_ALIAS_TO_CATALOG: Record<string, string> = {
   'com.zhiliaoapp.musically': 'com.ss.android.ugc.trill',
   'com.zhiliaoapp.musically.go': 'com.ss.android.ugc.trill',
-  'com.ss.android.ugc.aweme': 'com.ss.android.ugc.trill',
+  'com.ss.android.ugc.aweme.lite': 'com.ss.android.ugc.aweme',
   'com.instagram.lite': 'com.instagram.android',
   'com.facebook.lite': 'com.facebook.katana',
   'app.revanced.android.youtube': 'com.google.android.youtube',
+  'app.rvx.android.youtube': 'com.google.android.youtube',
+  'com.vanced.android.youtube': 'com.google.android.youtube',
+  'com.twitter.android.lite': 'com.twitter.android',
 };
 
 export function normalizeLegacyIconName(packageName: string, iconName?: string): string {
   const canonicalPkg = PACKAGE_ALIAS_TO_CATALOG[packageName] ?? packageName;
-  if (canonicalPkg === 'com.ss.android.ugc.trill' && (!iconName || iconName === 'musical-notes')) {
-    return 'logo-tiktok';
+  if (canonicalPkg === 'com.ss.android.ugc.trill' && (!iconName || iconName === 'logo-tiktok')) {
+    return 'musical-notes';
   }
   if (canonicalPkg === 'com.twitter.android' && iconName === 'chatbubbles-outline') {
     return 'logo-x';

@@ -113,6 +113,7 @@ export function parseAndValidateBackup(rawJson: string): ParseBackupResult {
       iconName: normalizeLegacyIconName(pkg, rawIcon),
       color: typeof rule.color === 'string' && rule.color ? rule.color : '#0F766E',
       iconUri: typeof rule.iconUri === 'string' ? rule.iconUri : null,
+      alwaysBlocked: Boolean(rule.alwaysBlocked),
       dailyLimitMinutes: Math.max(0, Math.round(rule.dailyLimitMinutes)),
       sessionLimitMinutes:
         typeof rule.sessionLimitMinutes === 'number' ? Math.max(0, Math.round(rule.sessionLimitMinutes)) : 0,

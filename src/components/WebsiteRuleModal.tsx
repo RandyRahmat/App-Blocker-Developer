@@ -79,7 +79,7 @@ export function WebsiteRuleModal({
       visible={visible}
       onClose={onClose}
       title={editingRule ? 'Edit Blokir Website' : 'Blokir Website'}
-      subtitle="Memeriksa Address Bar browser (Chrome, Edge, Brave, Samsung, Firefox)"
+      subtitle="Memeriksa Address Bar di semua browser terinstal (Chrome, Brave, Vivaldi, Zen, Helium, Titanium, Firefox, dll)"
       icon="globe-outline"
       headerRight={
         editingRule && onDelete ? (

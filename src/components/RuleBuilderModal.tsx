@@ -9,24 +9,27 @@ import {
 } from 'react-native';
 import {
   COOLDOWN_MINUTE_PRESETS,
-  QUICK_MINUTE_PRESETS,
+  DAY_SHORT_LABELS,
   SESSION_MINUTE_PRESETS,
 } from '../constants/defaults';
 import { ThemeColors } from '../constants/theme';
 import { useTheme } from '../context/ThemeContext';
 import {
   AppLimitRule,
+  FocusSchedule,
   InstalledAppInfo,
   NewAppLimitRuleInput,
+  NewFocusScheduleInput,
 } from '../types/blocker';
 import { triggerSubtleFeedback } from '../utils/haptics';
-import { formatDurationMinutes } from '../utils/timeFormat';
+import { formatDurationMinutes, formatMinuteOfDay } from '../utils/timeFormat';
 import { AppBadgeIcon } from './AppBadgeIcon';
 import {
   BottomSheetModal,
   BottomSheetSaveButton,
   BottomSheetScrollView,
 } from './BottomSheetModal';
+import { MinuteSlider } from './MinuteSlider';
 
 interface RuleBuilderModalProps {
   visible: boolean;
@@ -34,14 +37,29 @@ interface RuleBuilderModalProps {
   installedApps: InstalledAppInfo[];
   refreshingApps?: boolean;
   existingRules: AppLimitRule[];
+  schedules?: FocusSchedule[];
   editingRule: AppLimitRule | null;
   onRefreshApps?: () => void;
-  onSave: (input: NewAppLimitRuleInput, editingId?: string) => void;
+  onSave: (
+    input: NewAppLimitRuleInput,
+    editingId?: string,
+    afterSave?: () => void,
+  ) => void;
+  onSyncAppSchedules?: (
+    packageName: string,
+    selectedScheduleIds: string[],
+    newSchedule?: NewFocusScheduleInput,
+  ) => void;
   onDelete?: (rule: AppLimitRule) => void;
   onClose: () => void;
 }
 
 const OPEN_LIMIT_CHOICES = [0, 3, 5, 8, 12, 20];
+const INLINE_SCHEDULE_PRESETS = [
+  { label: '09:00–17:00', startH: '09', startM: '00', endH: '17', endM: '00' },
+  { label: '19:30–21:30', startH: '19', startM: '30', endH: '21', endM: '30' },
+  { label: '22:30–06:00', startH: '22', startM: '30', endH: '06', endM: '00' },
+];
 
 export function RuleBuilderModal({
   visible,
@@ -49,9 +67,11 @@ export function RuleBuilderModal({
   installedApps,
   refreshingApps = false,
   existingRules,
+  schedules = [],
   editingRule,
   onRefreshApps,
   onSave,
+  onSyncAppSchedules,
   onDelete,
   onClose,
 }: RuleBuilderModalProps) {
@@ -61,10 +81,44 @@ export function RuleBuilderModal({
   const [step, setStep] = useState<'app' | 'limits'>('app');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedApp, setSelectedApp] = useState<InstalledAppInfo | null>(null);
+  const [alwaysBlocked, setAlwaysBlocked] = useState(false);
+  const [blockScope, setBlockScope] = useState<'always' | 'schedule'>('always');
+  const [selectedScheduleIds, setSelectedScheduleIds] = useState<string[]>([]);
+  const [createInlineSchedule, setCreateInlineSchedule] = useState(false);
+  const [inlineDays, setInlineDays] = useState<number[]>([0, 1, 2, 3, 4, 5, 6]);
+  const [inlineStartH, setInlineStartH] = useState('09');
+  const [inlineStartM, setInlineStartM] = useState('00');
+  const [inlineEndH, setInlineEndH] = useState('17');
+  const [inlineEndM, setInlineEndM] = useState('00');
+  const [scheduleError, setScheduleError] = useState<string | null>(null);
   const [dailyMinutes, setDailyMinutes] = useState(30);
   const [sessionMinutes, setSessionMinutes] = useState(10);
   const [cooldownMinutes, setCooldownMinutes] = useState(15);
   const [openLimitPerDay, setOpenLimitPerDay] = useState(0);
+
+  const specificAppSchedules = useMemo(
+    () => schedules.filter((s) => s.targetPackages.length > 0),
+    [schedules],
+  );
+
+  const initScheduleLinkState = (pkg: string, rule?: AppLimitRule) => {
+    const linkedIds = schedules
+      .filter((s) => s.targetPackages.includes(pkg))
+      .map((s) => s.id);
+    setSelectedScheduleIds(linkedIds);
+    const isScheduledRule = Boolean(
+      rule && !rule.alwaysBlocked && rule.dailyLimitMinutes <= 0 && linkedIds.length > 0,
+    );
+    setAlwaysBlocked(Boolean(rule?.alwaysBlocked) || isScheduledRule);
+    setBlockScope(isScheduledRule ? 'schedule' : 'always');
+    setCreateInlineSchedule(linkedIds.length === 0);
+    setInlineDays([0, 1, 2, 3, 4, 5, 6]);
+    setInlineStartH('09');
+    setInlineStartM('00');
+    setInlineEndH('17');
+    setInlineEndM('00');
+    setScheduleError(null);
+  };
 
   useEffect(() => {
     if (!visible) return;
@@ -77,7 +131,8 @@ export function RuleBuilderModal({
         color: editingRule.color,
         iconUri: editingRule.iconUri,
       });
-      setDailyMinutes(editingRule.dailyLimitMinutes);
+      initScheduleLinkState(editingRule.packageName, editingRule);
+      setDailyMinutes(editingRule.dailyLimitMinutes > 0 ? editingRule.dailyLimitMinutes : 30);
       setSessionMinutes(editingRule.sessionLimitMinutes);
       setCooldownMinutes(editingRule.cooldownMinutes > 0 ? editingRule.cooldownMinutes : 15);
       setOpenLimitPerDay(editingRule.openLimitPerDay);
@@ -86,6 +141,16 @@ export function RuleBuilderModal({
     }
 
     setSelectedApp(null);
+    setAlwaysBlocked(false);
+    setBlockScope('always');
+    setSelectedScheduleIds([]);
+    setCreateInlineSchedule(true);
+    setInlineDays([0, 1, 2, 3, 4, 5, 6]);
+    setInlineStartH('09');
+    setInlineStartM('00');
+    setInlineEndH('17');
+    setInlineEndM('00');
+    setScheduleError(null);
     setDailyMinutes(30);
     setSessionMinutes(10);
     setCooldownMinutes(15);
@@ -113,13 +178,39 @@ export function RuleBuilderModal({
     triggerSubtleFeedback(10);
     setSelectedApp(app);
     const existing = existingPkgMap.get(app.packageName);
+    initScheduleLinkState(app.packageName, existing);
     if (existing) {
-      setDailyMinutes(existing.dailyLimitMinutes);
+      setDailyMinutes(existing.dailyLimitMinutes > 0 ? existing.dailyLimitMinutes : 30);
       setSessionMinutes(existing.sessionLimitMinutes);
       setCooldownMinutes(existing.cooldownMinutes > 0 ? existing.cooldownMinutes : 15);
       setOpenLimitPerDay(existing.openLimitPerDay);
     }
     setStep('limits');
+  };
+
+  const clampInt = (raw: string, max: number) => {
+    const n = parseInt(raw.replace(/\D/g, ''), 10);
+    if (Number.isNaN(n)) return 0;
+    return Math.max(0, Math.min(max, n));
+  };
+
+  const toggleScheduleId = (schedId: string) => {
+    triggerSubtleFeedback(8);
+    setScheduleError(null);
+    setSelectedScheduleIds((prev) =>
+      prev.includes(schedId) ? prev.filter((id) => id !== schedId) : [...prev, schedId],
+    );
+  };
+
+  const toggleInlineDay = (dayIdx: number) => {
+    triggerSubtleFeedback(8);
+    setInlineDays((prev) =>
+      prev.includes(dayIdx)
+        ? prev.length > 1
+          ? prev.filter((d) => d !== dayIdx)
+          : prev
+        : [...prev, dayIdx].sort((a, b) => a - b),
+    );
   };
 
   const adjustDailyMinutes = (delta: number) => {
@@ -129,6 +220,39 @@ export function RuleBuilderModal({
 
   const handleConfirmSave = () => {
     if (!selectedApp) return;
+
+    const isScheduledAbsolute = alwaysBlocked && blockScope === 'schedule';
+    let newSchedulePayload: NewFocusScheduleInput | undefined;
+
+    if (isScheduledAbsolute) {
+      if (createInlineSchedule) {
+        const sMin = clampInt(inlineStartH, 23) * 60 + clampInt(inlineStartM, 59);
+        const eMin = clampInt(inlineEndH, 23) * 60 + clampInt(inlineEndM, 59);
+        if (sMin === eMin) {
+          setScheduleError('Jam mulai dan selesai jadwal tidak boleh sama.');
+          return;
+        }
+        newSchedulePayload = {
+          title: `Blokir ${selectedApp.appName}`,
+          iconName: 'lock-closed-outline',
+          daysOfWeek: inlineDays,
+          startMinuteOfDay: sMin,
+          endMinuteOfDay: eMin,
+          blockShortFeeds: false,
+          targetPackages: [selectedApp.packageName],
+          isActive: true,
+        };
+      } else if (selectedScheduleIds.length === 0) {
+        setScheduleError('Pilih minimal 1 jadwal atau buat rentang jam baru di bawah.');
+        return;
+      }
+    }
+
+    const isAlways24h = alwaysBlocked && blockScope === 'always';
+    const commitSchedules = isScheduledAbsolute
+      ? () => onSyncAppSchedules?.(selectedApp.packageName, selectedScheduleIds, newSchedulePayload)
+      : undefined;
+
     onSave(
       {
         packageName: selectedApp.packageName,
@@ -136,13 +260,15 @@ export function RuleBuilderModal({
         iconName: selectedApp.iconName || 'apps-outline',
         color: selectedApp.color || '#0F766E',
         iconUri: selectedApp.iconUri ?? null,
-        dailyLimitMinutes: Math.max(5, dailyMinutes),
-        sessionLimitMinutes: sessionMinutes,
-        cooldownMinutes: sessionMinutes > 0 ? cooldownMinutes : 0,
-        openLimitPerDay,
+        alwaysBlocked: isAlways24h,
+        dailyLimitMinutes: alwaysBlocked ? 0 : Math.max(5, dailyMinutes),
+        sessionLimitMinutes: alwaysBlocked ? 0 : sessionMinutes,
+        cooldownMinutes: alwaysBlocked || sessionMinutes <= 0 ? 0 : cooldownMinutes,
+        openLimitPerDay: alwaysBlocked ? 0 : openLimitPerDay,
         isActive: editingRule ? editingRule.isActive : true,
       },
       editingRule?.id,
+      commitSchedules,
     );
     onClose();
   };
@@ -183,7 +309,15 @@ export function RuleBuilderModal({
       footer={
         step === 'limits' && selectedApp ? (
           <BottomSheetSaveButton
-            label={editingRule ? 'Simpan Perubahan' : 'Aktifkan Batas Waktu'}
+            label={
+              editingRule
+                ? 'Simpan Perubahan'
+                : alwaysBlocked
+                  ? blockScope === 'schedule'
+                    ? 'Aktifkan Blokir Terjadwal'
+                    : 'Aktifkan Blokir Mutlak'
+                  : 'Aktifkan Batas Waktu'
+            }
             onPress={handleConfirmSave}
           />
         ) : undefined
@@ -266,7 +400,11 @@ export function RuleBuilderModal({
                       </Text>
                       <Text style={styles.appOptionMeta} numberOfLines={1}>
                         {existing
-                          ? `Sudah diatur: ${formatDurationMinutes(existing.dailyLimitMinutes)}/hari`
+                          ? existing.alwaysBlocked
+                            ? 'Sudah diatur: Blokir Mutlak'
+                            : existing.dailyLimitMinutes <= 0
+                              ? 'Sudah diatur: Blokir Terjadwal'
+                              : `Sudah diatur: ${formatDurationMinutes(existing.dailyLimitMinutes)}/hari`
                           : app.categoryLabel || app.packageName}
                       </Text>
                     </View>
@@ -308,8 +446,284 @@ export function RuleBuilderModal({
             </View>
           ) : null}
 
-          {/* 1. Daily Time Quota Stepper + Presets */}
+          {/* Mode Pembatasan: Batas Waktu vs Blokir Mutlak */}
           <View style={styles.sectionCard}>
+            <View>
+              <Text style={styles.sectionTitle}>Mode Pembatasan</Text>
+              <Text style={styles.sectionSub}>
+                Pilih apakah aplikasi diberi kuota harian atau dikunci total
+              </Text>
+            </View>
+
+            <View style={styles.modeTabs}>
+              <Pressable
+                style={[styles.modeTab, !alwaysBlocked && styles.modeTabActive]}
+                onPress={() => {
+                  triggerSubtleFeedback(8);
+                  setAlwaysBlocked(false);
+                }}
+              >
+                <Ionicons
+                  name="timer-outline"
+                  size={15}
+                  color={!alwaysBlocked ? colors.primary : colors.textMuted}
+                />
+                <Text
+                  style={[
+                    styles.modeTabText,
+                    !alwaysBlocked && styles.modeTabTextActive,
+                  ]}
+                >
+                  Batas Waktu
+                </Text>
+              </Pressable>
+
+              <Pressable
+                style={[styles.modeTab, alwaysBlocked && styles.modeTabDangerActive]}
+                onPress={() => {
+                  triggerSubtleFeedback(8);
+                  setAlwaysBlocked(true);
+                }}
+              >
+                <Ionicons
+                  name="lock-closed-outline"
+                  size={15}
+                  color={alwaysBlocked ? colors.shield : colors.textMuted}
+                />
+                <Text
+                  style={[
+                    styles.modeTabText,
+                    alwaysBlocked && styles.modeTabDangerTextActive,
+                  ]}
+                >
+                  Blokir Mutlak
+                </Text>
+              </Pressable>
+            </View>
+
+            {alwaysBlocked ? (
+              <View style={styles.scopeWrap}>
+                <Text style={styles.subControlLabel}>Kapan Blokir Mutlak Berlaku?</Text>
+                <View style={styles.modeTabs}>
+                  <Pressable
+                    style={[
+                      styles.scopeChip,
+                      blockScope === 'always' && styles.modeTabDangerActive,
+                    ]}
+                    onPress={() => {
+                      triggerSubtleFeedback(8);
+                      setScheduleError(null);
+                      setBlockScope('always');
+                    }}
+                  >
+                    <Text
+                      style={[
+                        styles.modeTabText,
+                        blockScope === 'always' && styles.modeTabDangerTextActive,
+                      ]}
+                    >
+                      24 Jam (Setiap Saat)
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    style={[
+                      styles.scopeChip,
+                      blockScope === 'schedule' && styles.modeTabDangerActive,
+                    ]}
+                    onPress={() => {
+                      triggerSubtleFeedback(8);
+                      setScheduleError(null);
+                      setBlockScope('schedule');
+                    }}
+                  >
+                    <Text
+                      style={[
+                        styles.modeTabText,
+                        blockScope === 'schedule' && styles.modeTabDangerTextActive,
+                      ]}
+                    >
+                      Jam Tertentu (Jadwal)
+                    </Text>
+                  </Pressable>
+                </View>
+
+                {blockScope === 'always' ? (
+                  <View style={styles.alwaysBlockNotice}>
+                    <Ionicons name="shield-outline" size={17} color={colors.shield} />
+                    <Text style={styles.alwaysBlockNoticeText}>
+                      Aplikasi ini akan langsung ditutup oleh Calm Shield setiap kali dibuka, tanpa jatah waktu harian maupun tombol +5 menit darurat.
+                    </Text>
+                  </View>
+                ) : (
+                  <View style={styles.scheduleBlockBox}>
+                    {specificAppSchedules.length > 0 ? (
+                      <View style={styles.scheduleListGroup}>
+                        <Text style={styles.subControlLabel}>Pilih Jadwal yang Sudah Ada:</Text>
+                        {specificAppSchedules.map((sched) => {
+                          const checked = selectedScheduleIds.includes(sched.id);
+                          return (
+                            <Pressable
+                              key={sched.id}
+                              style={[
+                                styles.schedCheckRow,
+                                checked && styles.schedCheckRowActive,
+                              ]}
+                              onPress={() => toggleScheduleId(sched.id)}
+                            >
+                              <View style={styles.schedCheckTextCol}>
+                                <Text style={styles.schedCheckTitle} numberOfLines={1}>
+                                  {sched.title}
+                                </Text>
+                                <Text style={styles.schedCheckTime}>
+                                  {formatMinuteOfDay(sched.startMinuteOfDay)} –{' '}
+                                  {formatMinuteOfDay(sched.endMinuteOfDay)}
+                                </Text>
+                              </View>
+                              <Ionicons
+                                name={checked ? 'checkbox' : 'square-outline'}
+                                size={20}
+                                color={checked ? colors.primary : colors.textMuted}
+                              />
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    ) : null}
+
+                    <Pressable
+                      style={styles.inlineNewToggle}
+                      onPress={() => {
+                        triggerSubtleFeedback(8);
+                        setScheduleError(null);
+                        setCreateInlineSchedule((prev) => !prev);
+                      }}
+                    >
+                      <Ionicons
+                        name={createInlineSchedule ? 'checkbox' : 'add-circle-outline'}
+                        size={18}
+                        color={colors.primary}
+                      />
+                      <Text style={styles.inlineNewToggleText}>
+                        Buat Rentang Jam Baru untuk {selectedApp?.appName}
+                      </Text>
+                    </Pressable>
+
+                    {createInlineSchedule ? (
+                      <View style={styles.inlineTimeCard}>
+                        <View style={styles.inlineDaysRow}>
+                          {DAY_SHORT_LABELS.map((dayLabel, idx) => {
+                            const active = inlineDays.includes(idx);
+                            return (
+                              <Pressable
+                                key={dayLabel}
+                                style={[
+                                  styles.inlineDayBtn,
+                                  active && styles.inlineDayBtnActive,
+                                ]}
+                                onPress={() => toggleInlineDay(idx)}
+                              >
+                                <Text
+                                  style={[
+                                    styles.inlineDayText,
+                                    active && styles.inlineDayTextActive,
+                                  ]}
+                                >
+                                  {dayLabel}
+                                </Text>
+                              </Pressable>
+                            );
+                          })}
+                        </View>
+
+                        <View style={styles.inlineTimeRow}>
+                          <View style={styles.inlineTimeBox}>
+                            <Text style={styles.inlineTimeLabel}>Mulai</Text>
+                            <View style={styles.inlineDigitsRow}>
+                              <TextInput
+                                value={inlineStartH}
+                                onChangeText={(t) =>
+                                  setInlineStartH(t.replace(/\D/g, '').slice(0, 2))
+                                }
+                                keyboardType="number-pad"
+                                maxLength={2}
+                                style={styles.inlineDigitInput}
+                              />
+                              <Text style={styles.inlineColon}>:</Text>
+                              <TextInput
+                                value={inlineStartM}
+                                onChangeText={(t) =>
+                                  setInlineStartM(t.replace(/\D/g, '').slice(0, 2))
+                                }
+                                keyboardType="number-pad"
+                                maxLength={2}
+                                style={styles.inlineDigitInput}
+                              />
+                            </View>
+                          </View>
+
+                          <Ionicons name="arrow-forward" size={16} color={colors.textMuted} />
+
+                          <View style={styles.inlineTimeBox}>
+                            <Text style={styles.inlineTimeLabel}>Selesai</Text>
+                            <View style={styles.inlineDigitsRow}>
+                              <TextInput
+                                value={inlineEndH}
+                                onChangeText={(t) =>
+                                  setInlineEndH(t.replace(/\D/g, '').slice(0, 2))
+                                }
+                                keyboardType="number-pad"
+                                maxLength={2}
+                                style={styles.inlineDigitInput}
+                              />
+                              <Text style={styles.inlineColon}>:</Text>
+                              <TextInput
+                                value={inlineEndM}
+                                onChangeText={(t) =>
+                                  setInlineEndM(t.replace(/\D/g, '').slice(0, 2))
+                                }
+                                keyboardType="number-pad"
+                                maxLength={2}
+                                style={styles.inlineDigitInput}
+                              />
+                            </View>
+                          </View>
+                        </View>
+
+                        <View style={styles.chipsWrap}>
+                          {INLINE_SCHEDULE_PRESETS.map((p) => (
+                            <Pressable
+                              key={p.label}
+                              style={styles.presetChip}
+                              onPress={() => {
+                                triggerSubtleFeedback(8);
+                                setScheduleError(null);
+                                setInlineStartH(p.startH);
+                                setInlineStartM(p.startM);
+                                setInlineEndH(p.endH);
+                                setInlineEndM(p.endM);
+                              }}
+                            >
+                              <Text style={styles.presetChipText}>{p.label}</Text>
+                            </Pressable>
+                          ))}
+                        </View>
+                      </View>
+                    ) : null}
+
+                    {scheduleError ? (
+                      <Text style={styles.scheduleErrorText}>{scheduleError}</Text>
+                    ) : null}
+                  </View>
+                )}
+              </View>
+            ) : null}
+          </View>
+
+          {!alwaysBlocked ? (
+            <>
+              {/* 1. Daily Time Quota Stepper + Slider */}
+              <View style={styles.sectionCard}>
             <View style={styles.sectionTopRow}>
               <View>
                 <Text style={styles.sectionTitle}>Kuota Waktu Harian</Text>
@@ -342,30 +756,14 @@ export function RuleBuilderModal({
               </Pressable>
             </View>
 
-            <View style={styles.chipsWrap}>
-              {QUICK_MINUTE_PRESETS.map((min) => {
-                const selected = dailyMinutes === min;
-                return (
-                  <Pressable
-                    key={min}
-                    style={[styles.presetChip, selected && styles.presetChipSelected]}
-                    onPress={() => {
-                      triggerSubtleFeedback(8);
-                      setDailyMinutes(min);
-                    }}
-                  >
-                    <Text
-                      style={[
-                        styles.presetChipText,
-                        selected && styles.presetChipTextSelected,
-                      ]}
-                    >
-                      {formatDurationMinutes(min)}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
+            <MinuteSlider
+              value={dailyMinutes}
+              min={5}
+              max={240}
+              step={5}
+              ticks={[5, 30, 60, 120, 240]}
+              onChange={setDailyMinutes}
+            />
           </View>
 
           {/* 2. Session Breaker + Cooldown */}
@@ -469,6 +867,8 @@ export function RuleBuilderModal({
               })}
             </View>
           </View>
+            </>
+          ) : null}
         </BottomSheetScrollView>
       )}
     </BottomSheetModal>
@@ -716,5 +1116,205 @@ const createStyles = (colors: ThemeColors) =>
       fontSize: 12,
       fontWeight: '600',
       color: colors.text,
+    },
+    modeTabs: {
+      flexDirection: 'row',
+      gap: 8,
+    },
+    modeTab: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 6,
+      paddingVertical: 10,
+      borderRadius: 11,
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    modeTabActive: {
+      backgroundColor: colors.primaryLight,
+      borderColor: colors.primary,
+    },
+    modeTabDangerActive: {
+      backgroundColor: colors.shieldBg,
+      borderColor: colors.shield,
+    },
+    modeTabText: {
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: colors.textMuted,
+    },
+    modeTabTextActive: {
+      color: colors.primary,
+      fontWeight: '700',
+    },
+    modeTabDangerTextActive: {
+      color: colors.shield,
+      fontWeight: '700',
+    },
+    alwaysBlockNotice: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      gap: 9,
+      backgroundColor: colors.shieldBg,
+      borderRadius: 11,
+      borderWidth: 1,
+      borderColor: colors.shield,
+      padding: 11,
+    },
+    alwaysBlockNoticeText: {
+      flex: 1,
+      fontSize: 11.5,
+      lineHeight: 16,
+      color: colors.text,
+      fontWeight: '500',
+    },
+    scopeWrap: {
+      gap: 10,
+      paddingTop: 4,
+    },
+    scopeChip: {
+      flex: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingVertical: 9,
+      paddingHorizontal: 8,
+      borderRadius: 10,
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    scheduleBlockBox: {
+      gap: 10,
+    },
+    scheduleListGroup: {
+      gap: 7,
+    },
+    schedCheckRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      backgroundColor: colors.surface,
+      borderRadius: 11,
+      borderWidth: 1,
+      borderColor: colors.border,
+      paddingHorizontal: 12,
+      paddingVertical: 9,
+      gap: 8,
+    },
+    schedCheckRowActive: {
+      borderColor: colors.primary,
+      backgroundColor: colors.primaryLight,
+    },
+    schedCheckTextCol: {
+      flex: 1,
+      gap: 1,
+    },
+    schedCheckTitle: {
+      fontSize: 13,
+      fontWeight: '700',
+      color: colors.text,
+    },
+    schedCheckTime: {
+      fontSize: 11.5,
+      color: colors.textMuted,
+      fontVariant: ['tabular-nums'],
+    },
+    inlineNewToggle: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 7,
+      paddingVertical: 4,
+    },
+    inlineNewToggleText: {
+      fontSize: 12.5,
+      fontWeight: '700',
+      color: colors.primary,
+    },
+    inlineTimeCard: {
+      backgroundColor: colors.surface,
+      borderRadius: 12,
+      borderWidth: 1,
+      borderColor: colors.border,
+      padding: 12,
+      gap: 10,
+    },
+    inlineDaysRow: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      gap: 4,
+    },
+    inlineDayBtn: {
+      flex: 1,
+      paddingVertical: 7,
+      borderRadius: 8,
+      backgroundColor: colors.surfaceElevated,
+      borderWidth: 1,
+      borderColor: colors.border,
+      alignItems: 'center',
+    },
+    inlineDayBtnActive: {
+      backgroundColor: colors.primaryLight,
+      borderColor: colors.primary,
+    },
+    inlineDayText: {
+      fontSize: 10.5,
+      fontWeight: '600',
+      color: colors.textMuted,
+    },
+    inlineDayTextActive: {
+      color: colors.primary,
+      fontWeight: '700',
+    },
+    inlineTimeRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+    },
+    inlineTimeBox: {
+      flex: 1,
+      backgroundColor: colors.surfaceElevated,
+      borderRadius: 10,
+      borderWidth: 1,
+      borderColor: colors.border,
+      padding: 8,
+      alignItems: 'center',
+      gap: 4,
+    },
+    inlineTimeLabel: {
+      fontSize: 10.5,
+      fontWeight: '600',
+      color: colors.textMuted,
+    },
+    inlineDigitsRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 3,
+    },
+    inlineDigitInput: {
+      width: 40,
+      paddingVertical: 4,
+      borderRadius: 8,
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.border,
+      textAlign: 'center',
+      fontSize: 15,
+      fontWeight: '700',
+      color: colors.text,
+      fontVariant: ['tabular-nums'],
+    },
+    inlineColon: {
+      fontSize: 15,
+      fontWeight: '700',
+      color: colors.textMuted,
+    },
+    scheduleErrorText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: colors.shield,
     },
   });

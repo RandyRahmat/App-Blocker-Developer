@@ -18,6 +18,7 @@ import {
   BottomSheetSaveButton,
   BottomSheetScrollView,
 } from './BottomSheetModal';
+import { MinuteSlider } from './MinuteSlider';
 
 interface GroupBuilderModalProps {
   visible: boolean;
@@ -34,8 +35,6 @@ const GROUP_NAME_PRESETS = [
   'Game & Santai',
   'Belanja Online',
 ];
-
-const GROUP_QUOTA_PRESETS = [30, 45, 60, 90, 120, 180];
 
 export function GroupBuilderModal({
   visible,
@@ -235,30 +234,14 @@ export function GroupBuilderModal({
             </Pressable>
           </View>
 
-          <View style={styles.chipsWrap}>
-            {GROUP_QUOTA_PRESETS.map((min) => {
-              const selected = dailyMinutes === min;
-              return (
-                <Pressable
-                  key={min}
-                  style={[styles.presetChip, selected && styles.presetChipSelected]}
-                  onPress={() => {
-                    triggerSubtleFeedback(8);
-                    setDailyMinutes(min);
-                  }}
-                >
-                  <Text
-                    style={[
-                      styles.presetChipText,
-                      selected && styles.presetChipTextSelected,
-                    ]}
-                  >
-                    {formatDurationMinutes(min)}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
+          <MinuteSlider
+            value={dailyMinutes}
+            min={15}
+            max={360}
+            step={15}
+            ticks={[15, 60, 120, 240, 360]}
+            onChange={setDailyMinutes}
+          />
         </View>
 
         {/* 3. Multi-Select App Picker */}

@@ -497,6 +497,7 @@ export function useBlockerData({
             iconName: input.iconName,
             color: input.color,
             iconUri: input.iconUri ?? current.iconUri ?? null,
+            alwaysBlocked: Boolean(input.alwaysBlocked),
             dailyLimitMinutes: input.dailyLimitMinutes,
             sessionLimitMinutes: input.sessionLimitMinutes,
             cooldownMinutes: input.cooldownMinutes,
@@ -512,6 +513,7 @@ export function useBlockerData({
             iconName: input.iconName,
             color: input.color,
             iconUri: input.iconUri ?? null,
+            alwaysBlocked: Boolean(input.alwaysBlocked),
             dailyLimitMinutes: input.dailyLimitMinutes,
             sessionLimitMinutes: input.sessionLimitMinutes,
             cooldownMinutes: input.cooldownMinutes,
@@ -720,6 +722,59 @@ export function useBlockerData({
     [persistState],
   );
 
+  const syncAppSchedules = useCallback(
+    (
+      packageName: string,
+      selectedScheduleIds: string[],
+      newScheduleInput?: NewFocusScheduleInput,
+    ) => {
+      persistState((prev) => {
+        const selectedSet = new Set(selectedScheduleIds);
+        const updatedSchedules = prev.schedules.map((s) => {
+          // Leave "all monitored apps" schedules untouched
+          if (s.targetPackages.length === 0) return s;
+          const currentlyIncluded = s.targetPackages.includes(packageName);
+          const shouldInclude = selectedSet.has(s.id);
+          if (currentlyIncluded === shouldInclude) {
+            return shouldInclude && !s.isActive ? { ...s, isActive: true } : s;
+          }
+          const nextPkgs = shouldInclude
+            ? [...s.targetPackages, packageName]
+            : s.targetPackages.filter((p) => p !== packageName);
+          return {
+            ...s,
+            targetPackages: nextPkgs,
+            isActive: shouldInclude ? true : s.isActive,
+          };
+        });
+
+        if (newScheduleInput) {
+          const created: FocusSchedule = {
+            id: `sched-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            title: newScheduleInput.title,
+            iconName: newScheduleInput.iconName,
+            daysOfWeek: newScheduleInput.daysOfWeek,
+            startMinuteOfDay: newScheduleInput.startMinuteOfDay,
+            endMinuteOfDay: newScheduleInput.endMinuteOfDay,
+            blockShortFeeds: newScheduleInput.blockShortFeeds,
+            targetPackages:
+              newScheduleInput.targetPackages.length > 0
+                ? newScheduleInput.targetPackages
+                : [packageName],
+            isActive: newScheduleInput.isActive ?? true,
+          };
+          updatedSchedules.unshift(created);
+        }
+
+        return {
+          ...prev,
+          schedules: updatedSchedules,
+        };
+      });
+    },
+    [persistState],
+  );
+
   const toggleSchedule = useCallback(
     (scheduleId: string) => {
       persistState((prev) => ({
@@ -890,6 +945,7 @@ export function useBlockerData({
     toggleWebsiteRule,
     deleteWebsiteRule,
     upsertSchedule,
+    syncAppSchedules,
     toggleSchedule,
     deleteSchedule,
     upsertGroup,

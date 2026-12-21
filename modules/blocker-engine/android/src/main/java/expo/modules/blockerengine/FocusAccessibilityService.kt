@@ -183,8 +183,8 @@ class FocusAccessibilityService : AccessibilityService() {
       }
     }
 
-    // Scoped Browser URL / Website Inspection (runs ONLY on known browser packages)
-    if (WebsiteBlockerDetector.isKnownBrowserPackage(pkg)) {
+    // Scoped Browser URL / Website Inspection (supports curated + dynamically discovered browsers)
+    if (WebsiteBlockerDetector.isBrowserPackage(this, pkg)) {
       val now = System.currentTimeMillis()
       if (now - lastWebsiteInspectAtMs >= 220L) {
         lastWebsiteInspectAtMs = now
@@ -298,14 +298,16 @@ class FocusAccessibilityService : AccessibilityService() {
     cfg: EngineConfigNative,
     eventSource: AccessibilityNodeInfo?
   ) {
-    val activeSchedule = findActiveSchedule(cfg)
+    val activeSchedules = findActiveSchedules(cfg)
+    val hasActiveSchedule = activeSchedules.isNotEmpty()
+    val activeScheduleBlocksShorts = activeSchedules.any { it.blockShortFeeds }
     val quickFocusActive = cfg.quickFocusUntilMs > System.currentTimeMillis()
     val hasActiveWebsiteRules = cfg.websiteRules.any {
-      it.isActive && (!it.scheduleOnly || quickFocusActive || activeSchedule != null)
+      it.isActive && (!it.scheduleOnly || quickFocusActive || hasActiveSchedule)
     }
     val hasActiveBrowserShortShield =
       quickFocusActive ||
-        activeSchedule?.blockShortFeeds == true ||
+        activeScheduleBlocksShorts ||
         cfg.shortFeedRules.values.any { it.enabled && it.mode == "block" }
 
     if (!hasActiveWebsiteRules && !hasActiveBrowserShortShield) return
@@ -317,7 +319,7 @@ class FocusAccessibilityService : AccessibilityService() {
     // 1. Check explicit user Website Rules first
     val matchedRule = cfg.websiteRules.firstOrNull { rule ->
       rule.isActive &&
-        (!rule.scheduleOnly || quickFocusActive || activeSchedule != null) &&
+        (!rule.scheduleOnly || quickFocusActive || hasActiveSchedule) &&
         WebsiteBlockerDetector.matchesPattern(loadedUrl, rule.pattern)
     }
 
@@ -344,7 +346,7 @@ class FocusAccessibilityService : AccessibilityService() {
       val sfRule = cfg.shortFeedRules[browserShortPlatform]
       val shouldBlockShort =
         quickFocusActive ||
-          activeSchedule?.blockShortFeeds == true ||
+          activeScheduleBlocksShorts ||
           (sfRule != null && sfRule.enabled && sfRule.mode == "block")
 
       if (shouldBlockShort) {
@@ -370,7 +372,7 @@ class FocusAccessibilityService : AccessibilityService() {
     cfg: EngineConfigNative,
     eventSource: AccessibilityNodeInfo?
   ) {
-    val activeScheduleBlocksShorts = findActiveSchedule(cfg)?.blockShortFeeds == true
+    val activeScheduleBlocksShorts = findActiveSchedules(cfg).any { it.blockShortFeeds }
     val quickFocusActive = cfg.quickFocusUntilMs > System.currentTimeMillis()
     val sfRule = cfg.shortFeedRules[candidatePlatform]
 
@@ -412,6 +414,8 @@ class FocusAccessibilityService : AccessibilityService() {
       ShortFeedDetector.PLATFORM_YOUTUBE_SHORTS -> "YouTube Shorts"
       ShortFeedDetector.PLATFORM_FACEBOOK_REELS -> "Facebook Reels"
       ShortFeedDetector.PLATFORM_TIKTOK -> "TikTok Short Feed"
+      ShortFeedDetector.PLATFORM_DOUYIN -> "Douyin Short Feed"
+      ShortFeedDetector.PLATFORM_X_REELS -> "X (Twitter) Videos"
       else -> "Short Feed"
     }
   }
@@ -429,10 +433,10 @@ class FocusAccessibilityService : AccessibilityService() {
     val blockedCount = BlockerConfigStore.incrementShortFeedBlocked(this, platformId)
     activeShortFeedPlatform = null
 
-    if (platformId == ShortFeedDetector.PLATFORM_TIKTOK) {
+    if (platformId == ShortFeedDetector.PLATFORM_TIKTOK || platformId == ShortFeedDetector.PLATFORM_DOUYIN) {
       launchShield(
         pkg = pkg,
-        appName = "TikTok Short Feed",
+        appName = shortFeedLabel(platformId),
         reasonTitle = if (isAllowanceExhausted) "Kuota Short Feed Habis" else "Short Feed Dinonaktifkan",
         reasonSubtitle = "Perisai Short Feed aktif agar waktumu tidak tersedot scroll tanpa ujung.",
         statsText = "Ditahan ${blockedCount}× hari ini",
@@ -533,9 +537,8 @@ class FocusAccessibilityService : AccessibilityService() {
       }
     }
 
-    // 2. Scheduled Focus Window
-    val activeSched = findActiveSchedule(cfg)
-    if (activeSched != null) {
+    // 2. Scheduled Focus Windows (supports multiple overlapping schedules & explicit app targets)
+    for (activeSched in findActiveSchedules(cfg)) {
       val targeted =
         (activeSched.targetPackages.isEmpty() && rule != null) ||
           pkg in activeSched.targetPackages
@@ -544,12 +547,25 @@ class FocusAccessibilityService : AccessibilityService() {
           pkg = pkg,
           appName = appLabel,
           reasonTitle = "Jadwal Fokus: ${activeSched.title}",
-          reasonSubtitle = "Aplikasi ini dikunci selama jadwal rutin berlangsung.",
+          reasonSubtitle = "Aplikasi ini diblokir mutlak selama jadwal berlangsung.",
           statsText = "Dibuka ${opensToday}× hari ini",
           allowExtension = false
         )
         return true
       }
+    }
+
+    // 2b. Absolute App Block (Blokir Mutlak)
+    if (rule != null && rule.alwaysBlocked) {
+      launchShield(
+        pkg = pkg,
+        appName = appLabel,
+        reasonTitle = "Aplikasi Diblokir Mutlak",
+        reasonSubtitle = "$appLabel dikunci penuh setiap saat agar fokusmu tidak terganggu.",
+        statsText = "Percobaan buka ke-${opensToday} hari ini",
+        allowExtension = false
+      )
+      return true
     }
 
     // Skip time/frequency limits while mindful emergency pass (+5 min) is active
@@ -701,23 +717,26 @@ class FocusAccessibilityService : AccessibilityService() {
     )
   }
 
-  private fun findActiveSchedule(cfg: EngineConfigNative): FocusScheduleNative? {
+  private fun findActiveSchedules(cfg: EngineConfigNative): List<FocusScheduleNative> {
     val cal = Calendar.getInstance()
     // Calendar.DAY_OF_WEEK: 1 = Sunday .. 7 = Saturday -> convert to 0..6
     val dayIndex = (cal.get(Calendar.DAY_OF_WEEK) - 1).coerceIn(0, 6)
+    val prevDayIndex = (dayIndex + 6) % 7
     val nowMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
 
+    val active = mutableListOf<FocusScheduleNative>()
     for (sched in cfg.schedules) {
-      if (!sched.isActive || dayIndex !in sched.daysOfWeek) continue
+      if (!sched.isActive) continue
       val inWindow = if (sched.startMinuteOfDay <= sched.endMinuteOfDay) {
-        nowMin in sched.startMinuteOfDay until sched.endMinuteOfDay
+        dayIndex in sched.daysOfWeek && nowMin in sched.startMinuteOfDay until sched.endMinuteOfDay
       } else {
-        // Overnight window (e.g. 22:30 -> 06:00)
-        nowMin >= sched.startMinuteOfDay || nowMin < sched.endMinuteOfDay
+        // Overnight window (e.g. 22:30 -> 06:00): evening uses today's day; post-midnight uses previous day
+        (dayIndex in sched.daysOfWeek && nowMin >= sched.startMinuteOfDay) ||
+          (prevDayIndex in sched.daysOfWeek && nowMin < sched.endMinuteOfDay)
       }
-      if (inWindow) return sched
+      if (inWindow) active.add(sched)
     }
-    return null
+    return active
   }
 
   private fun shouldTrackTickerForPackage(pkg: String, cfg: EngineConfigNative): Boolean {

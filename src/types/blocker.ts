@@ -2,7 +2,9 @@ export type ShortFeedPlatformId =
   | 'instagram_reels'
   | 'youtube_shorts'
   | 'tiktok'
-  | 'facebook_reels';
+  | 'douyin'
+  | 'facebook_reels'
+  | 'x_reels';
 
 export type ShortFeedMode = 'block' | 'allowance';
 
@@ -29,6 +31,7 @@ export interface AppLimitRule {
   iconName: string;
   color: string;
   iconUri?: string | null;
+  alwaysBlocked?: boolean;
   dailyLimitMinutes: number;
   sessionLimitMinutes: number;
   cooldownMinutes: number;
@@ -44,6 +47,7 @@ export interface NewAppLimitRuleInput {
   iconName: string;
   color: string;
   iconUri?: string | null;
+  alwaysBlocked?: boolean;
   dailyLimitMinutes: number;
   sessionLimitMinutes: number;
   cooldownMinutes: number;

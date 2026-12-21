@@ -1,4 +1,4 @@
-import { AppLimitGroup, AppLimitRule, DailyFocusLog } from '../types/blocker';
+import { AppLimitGroup, AppLimitRule, DailyFocusLog, FocusSchedule } from '../types/blocker';
 
 const MONTH_NAMES_ID = [
   'Januari',
@@ -153,7 +153,7 @@ export function computeTrackedUsageSeconds(
   if (!log) return 0;
   const activePkgs = new Set<string>();
   for (const r of appRules) {
-    if (r.isActive) activePkgs.add(r.packageName);
+    if (r.isActive && !r.alwaysBlocked) activePkgs.add(r.packageName);
   }
   for (const g of groups) {
     if (!g.isActive) continue;
@@ -187,7 +187,7 @@ export function computeTotalDailyBudgetMinutes(
 
   let ungroupedTotal = 0;
   for (const r of appRules) {
-    if (!r.isActive || r.dailyLimitMinutes <= 0) continue;
+    if (!r.isActive || r.alwaysBlocked || r.dailyLimitMinutes <= 0) continue;
     if (!groupedPackages.has(r.packageName)) {
       ungroupedTotal += r.dailyLimitMinutes;
     }
@@ -268,4 +268,26 @@ export function calculateFocusStreak(
     }
   }
   return streak;
+}
+
+export function isScheduleActiveNow(
+  schedule: Pick<FocusSchedule, 'isActive' | 'daysOfWeek' | 'startMinuteOfDay' | 'endMinuteOfDay'>,
+  now: Date = new Date(),
+): boolean {
+  if (!schedule.isActive) return false;
+  const dayIndex = now.getDay();
+  const prevDayIndex = (dayIndex + 6) % 7;
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+
+  if (schedule.startMinuteOfDay <= schedule.endMinuteOfDay) {
+    return (
+      schedule.daysOfWeek.includes(dayIndex) &&
+      nowMin >= schedule.startMinuteOfDay &&
+      nowMin < schedule.endMinuteOfDay
+    );
+  }
+  return (
+    (schedule.daysOfWeek.includes(dayIndex) && nowMin >= schedule.startMinuteOfDay) ||
+    (schedule.daysOfWeek.includes(prevDayIndex) && nowMin < schedule.endMinuteOfDay)
+  );
 }

@@ -21,6 +21,7 @@ data class AppLimitRuleNative(
   val cooldownMinutes: Int,
   val openLimitPerDay: Int,
   val groupId: String?,
+  val alwaysBlocked: Boolean = false,
   val isActive: Boolean
 )
 
@@ -136,6 +137,7 @@ object BlockerConfigStore {
           cooldownMinutes = obj.optInt("cooldownMinutes", 0).coerceAtLeast(0),
           openLimitPerDay = obj.optInt("openLimitPerDay", 0).coerceAtLeast(0),
           groupId = obj.optString("groupId", "").takeIf { it.isNotBlank() },
+          alwaysBlocked = obj.optBoolean("alwaysBlocked", false),
           isActive = obj.optBoolean("isActive", true)
         )
         appRulesMap[pkg] = rule

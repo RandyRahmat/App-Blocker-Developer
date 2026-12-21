@@ -12,7 +12,9 @@ object ShortFeedDetector {
   const val PLATFORM_INSTAGRAM_REELS = "instagram_reels"
   const val PLATFORM_YOUTUBE_SHORTS = "youtube_shorts"
   const val PLATFORM_TIKTOK = "tiktok"
+  const val PLATFORM_DOUYIN = "douyin"
   const val PLATFORM_FACEBOOK_REELS = "facebook_reels"
+  const val PLATFORM_X_REELS = "x_reels"
 
   private val INSTAGRAM_PACKAGES = setOf(
     "com.instagram.android",
@@ -21,19 +23,30 @@ object ShortFeedDetector {
 
   private val YOUTUBE_PACKAGES = setOf(
     "com.google.android.youtube",
-    "app.revanced.android.youtube"
+    "app.revanced.android.youtube",
+    "app.rvx.android.youtube",
+    "com.vanced.android.youtube"
   )
 
   private val TIKTOK_PACKAGES = setOf(
     "com.ss.android.ugc.trill",
     "com.zhiliaoapp.musically",
-    "com.zhiliaoapp.musically.go",
-    "com.ss.android.ugc.aweme"
+    "com.zhiliaoapp.musically.go"
+  )
+
+  private val DOUYIN_PACKAGES = setOf(
+    "com.ss.android.ugc.aweme",
+    "com.ss.android.ugc.aweme.lite"
   )
 
   private val FACEBOOK_PACKAGES = setOf(
     "com.facebook.katana",
     "com.facebook.lite"
+  )
+
+  private val X_PACKAGES = setOf(
+    "com.twitter.android",
+    "com.twitter.android.lite"
   )
 
   // Strictly full-screen Reels Viewer containers only (never inline feed clips_* or Stories reel_viewer_*).
@@ -73,18 +86,30 @@ object ShortFeedDetector {
     "reels_root"
   )
 
+  private val X_REELS_VIEWER_IDS = listOf(
+    "immersive_video",
+    "immersive_player",
+    "immersive_media",
+    "immersive_action_bar",
+    "immersive_feed",
+    "vertical_video",
+    "explore_video"
+  )
+
   fun resolveTargetPlatformForPackage(packageName: String): String? {
     return when {
       packageName in INSTAGRAM_PACKAGES -> PLATFORM_INSTAGRAM_REELS
       packageName in YOUTUBE_PACKAGES -> PLATFORM_YOUTUBE_SHORTS
       packageName in TIKTOK_PACKAGES -> PLATFORM_TIKTOK
+      packageName in DOUYIN_PACKAGES -> PLATFORM_DOUYIN
       packageName in FACEBOOK_PACKAGES -> PLATFORM_FACEBOOK_REELS
+      packageName in X_PACKAGES -> PLATFORM_X_REELS
       else -> null
     }
   }
 
   /**
-   * Returns the detected Short-Feed platform ID if the user is currently inside a Reels/Shorts/TikTok feed,
+   * Returns the detected Short-Feed platform ID if the user is currently inside a Reels/Shorts/TikTok/Douyin/X Video feed,
    * or null if they are safely using regular features (Home feed, DM, Search, Long-form video, Story, Profile).
    */
   fun detectActiveShortFeed(
@@ -95,6 +120,9 @@ object ShortFeedDetector {
     if (packageName in TIKTOK_PACKAGES) {
       return PLATFORM_TIKTOK
     }
+    if (packageName in DOUYIN_PACKAGES) {
+      return PLATFORM_DOUYIN
+    }
 
     val targets = listOfNotNull(rootNode, fallbackSource)
     if (targets.isEmpty()) return null
@@ -104,6 +132,7 @@ object ShortFeedDetector {
         packageName in INSTAGRAM_PACKAGES -> detectInstagramReels(target)
         packageName in YOUTUBE_PACKAGES -> detectYouTubeShorts(target)
         packageName in FACEBOOK_PACKAGES -> detectFacebookReels(target)
+        packageName in X_PACKAGES -> detectXReels(target)
         else -> false
       }
       if (hit) {
@@ -132,6 +161,7 @@ object ShortFeedDetector {
       packageName in INSTAGRAM_PACKAGES -> listOf("feed_tab", "home_tab")
       packageName in YOUTUBE_PACKAGES -> listOf("pivot_bar_home", "home_tab")
       packageName in FACEBOOK_PACKAGES -> listOf("feed_tab", "home_tab")
+      packageName in X_PACKAGES -> listOf("home_tab", "channels")
       else -> emptyList()
     }
     val targetDescs = setOf("home", "beranda", "feed", "home tab", "tab home", "tab beranda")
@@ -595,5 +625,167 @@ object ShortFeedDetector {
 
     if (hasSafeHomeTab) return false
     return hasViewerId || (hasCreateReel && hasTopReelsHeader && hasReelsInteraction)
+  }
+
+  private fun isXVideoTabLabel(text: String): Boolean {
+    if (text.isEmpty()) return false
+    return text == "video" ||
+      text == "videos" ||
+      text == "reels" ||
+      text.startsWith("video,") ||
+      text.startsWith("videos,") ||
+      text.startsWith("video tab") ||
+      text.startsWith("videos tab") ||
+      text.startsWith("tab video")
+  }
+
+  private fun detectXReels(root: AccessibilityNodeInfo): Boolean {
+    val rootRect = Rect()
+    root.getBoundsInScreen(rootRect)
+    val screenHeight = rootRect.height().coerceAtLeast(1)
+    val topHeaderCutoffY = rootRect.top + (screenHeight * 0.20f).toInt()
+    val bottomBarStartY = rootRect.top + (screenHeight * 0.78f).toInt()
+    val fullScreenMinH = (screenHeight * 0.68f).toInt()
+    val nodeRect = Rect()
+
+    val safeBottomTabs = setOf(
+      "home", "beranda", "search", "cari", "explore", "jelajahi",
+      "notifications", "notifikasi", "messages", "pesan", "grok", "communities", "komunitas"
+    )
+    val safeTopHeaders = setOf(
+      "post", "postingan", "tweet", "thread", "utasan",
+      "messages", "pesan", "notifications", "notifikasi"
+    )
+
+    val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+    queue.addLast(root to 0)
+    var visited = 0
+    val maxNodes = 1100
+    val maxDepth = 24
+
+    var hasSafeSurfaceGuard = false
+    var hasSelectedVideoTab = false
+    var hasImmersiveViewerId = false
+    var hasFullScreenVerticalPager = false
+    var hasVideoControl = false
+    var hasLikeCue = false
+    var hasRepostCue = false
+
+    while (queue.isNotEmpty() && visited < maxNodes) {
+      val (node, depth) = queue.removeFirst()
+      visited++
+
+      if (depth > 0 && !node.isVisibleToUser) continue
+
+      val resId = node.viewIdResourceName?.lowercase() ?: ""
+      if (resId.isNotEmpty()) {
+        if (
+          resId.contains("composer") ||
+          resId.contains("dm_inbox") ||
+          resId.contains("direct_message") ||
+          resId.contains("conversation_list") ||
+          resId.contains("tweet_detail") ||
+          ((resId.contains("home_tab") || resId.contains("search_tab") ||
+            resId.contains("notifications_tab") || resId.contains("messages_tab")) &&
+            isTabNodeActive(node))
+        ) {
+          hasSafeSurfaceGuard = true
+        }
+
+        if (
+          (resId.contains("video_tab") || resId.contains("immersive_video_tab") || resId.contains("reels_tab")) &&
+          isTabNodeActive(node)
+        ) {
+          hasSelectedVideoTab = true
+        }
+
+        if (X_REELS_VIEWER_IDS.any { resId.contains(it) }) {
+          hasImmersiveViewerId = true
+        }
+      }
+
+      val desc = node.contentDescription?.toString()?.trim()?.lowercase() ?: ""
+      val text = node.text?.toString()?.trim()?.lowercase() ?: ""
+
+      if (isXVideoTabLabel(desc)) {
+        node.getBoundsInScreen(nodeRect)
+        if (nodeRect.top >= bottomBarStartY && isTabNodeActive(node)) {
+          hasSelectedVideoTab = true
+        }
+      } else if (desc.isNotEmpty()) {
+        val baseTab = desc.substringBefore(",").trim()
+        if (baseTab in safeBottomTabs) {
+          node.getBoundsInScreen(nodeRect)
+          if (nodeRect.top >= bottomBarStartY && isTabNodeActive(node)) {
+            hasSafeSurfaceGuard = true
+          }
+        }
+      }
+
+      if ((text in safeTopHeaders || desc in safeTopHeaders)) {
+        node.getBoundsInScreen(nodeRect)
+        if (nodeRect.top in rootRect.top until topHeaderCutoffY) {
+          hasSafeSurfaceGuard = true
+        }
+      }
+
+      if (node.isScrollable) {
+        val cls = node.className?.toString()?.lowercase() ?: ""
+        if (cls.contains("viewpager") || cls.contains("recyclerview")) {
+          node.getBoundsInScreen(nodeRect)
+          if (nodeRect.height() >= fullScreenMinH) {
+            hasFullScreenVerticalPager = true
+          }
+        }
+      }
+
+      if (
+        desc.contains("playback speed") ||
+        desc.contains("kecepatan pemutaran") ||
+        desc == "mute" ||
+        desc == "unmute" ||
+        desc == "bisukan" ||
+        desc == "bunyikan" ||
+        desc.contains("video settings") ||
+        desc.contains("setelan video")
+      ) {
+        hasVideoControl = true
+      }
+
+      if (desc == "like" || desc == "suka" || desc.startsWith("like,") || desc.startsWith("suka,")) {
+        hasLikeCue = true
+      }
+      if (
+        desc == "repost" ||
+        desc == "retweet" ||
+        desc == "posting ulang" ||
+        desc.startsWith("repost,") ||
+        desc.startsWith("posting ulang,")
+      ) {
+        hasRepostCue = true
+      }
+
+      if (hasSelectedVideoTab) {
+        return true
+      }
+
+      if (depth < maxDepth) {
+        val count = node.childCount
+        for (i in 0 until count) {
+          val child = try {
+            node.getChild(i)
+          } catch (_: Exception) {
+            null
+          }
+          if (child != null) {
+            queue.addLast(child to (depth + 1))
+          }
+        }
+      }
+    }
+
+    if (hasSafeSurfaceGuard) return false
+    if (hasImmersiveViewerId) return true
+    return hasFullScreenVerticalPager && hasVideoControl && hasLikeCue && hasRepostCue
   }
 }

@@ -13,6 +13,8 @@ interface AppLimitCardProps {
   opensToday: number;
   cooldownUntilMs?: number;
   groupNames?: string[];
+  scheduleNames?: string[];
+  isScheduledNow?: boolean;
   onPressEdit: (rule: AppLimitRule) => void;
   onToggleActive: (rule: AppLimitRule) => void;
 }
@@ -23,15 +25,21 @@ export function AppLimitCard({
   opensToday,
   cooldownUntilMs = 0,
   groupNames = [],
+  scheduleNames = [],
+  isScheduledNow = false,
   onPressEdit,
   onToggleActive,
 }: AppLimitCardProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
 
+  const isAlwaysBlocked = Boolean(rule.alwaysBlocked);
+  const isScheduleOnly = !isAlwaysBlocked && rule.dailyLimitMinutes <= 0 && scheduleNames.length > 0;
   const usedMinutes = Math.floor(usedSecondsToday / 60);
   const ratio =
-    rule.dailyLimitMinutes > 0 ? Math.min(1, usedSecondsToday / (rule.dailyLimitMinutes * 60)) : 0;
+    !isAlwaysBlocked && rule.dailyLimitMinutes > 0
+      ? Math.min(1, usedSecondsToday / (rule.dailyLimitMinutes * 60))
+      : 0;
 
   const now = Date.now();
   const inCooldown = cooldownUntilMs > now;
@@ -39,23 +47,32 @@ export function AppLimitCard({
 
   const barColor = !rule.isActive
     ? colors.neutral
-    : ratio >= 1
+    : isAlwaysBlocked || isScheduledNow || ratio >= 1
       ? colors.shield
       : ratio >= 0.8 || inCooldown
         ? colors.warning
         : colors.primary;
 
   const metaParts: string[] = [];
-  if (rule.sessionLimitMinutes > 0) {
-    metaParts.push(
-      `Sesi ${rule.sessionLimitMinutes}m • Jeda ${rule.cooldownMinutes > 0 ? rule.cooldownMinutes : 10}m`,
-    );
-  }
-  if (rule.openLimitPerDay > 0) {
-    metaParts.push(`Maks ${rule.openLimitPerDay}× buka`);
+  if (isAlwaysBlocked) {
+    metaParts.push('Blokir Mutlak • Terkunci setiap saat');
+  } else if (isScheduleOnly) {
+    metaParts.push('Blokir Mutlak Terjadwal');
+  } else {
+    if (rule.sessionLimitMinutes > 0) {
+      metaParts.push(
+        `Sesi ${rule.sessionLimitMinutes}m • Jeda ${rule.cooldownMinutes > 0 ? rule.cooldownMinutes : 10}m`,
+      );
+    }
+    if (rule.openLimitPerDay > 0) {
+      metaParts.push(`Maks ${rule.openLimitPerDay}× buka`);
+    }
   }
   if (groupNames.length > 0) {
     metaParts.push(`Grup: ${groupNames.join(', ')}`);
+  }
+  if (scheduleNames.length > 0) {
+    metaParts.push(`Jadwal: ${scheduleNames.join(', ')}`);
   }
   if (metaParts.length === 0) {
     metaParts.push('Batas kuota harian');
@@ -88,7 +105,17 @@ export function AppLimitCard({
               <Text style={styles.appName} numberOfLines={1}>
                 {rule.appName}
               </Text>
-              {inCooldown && rule.isActive ? (
+              {isAlwaysBlocked && rule.isActive ? (
+                <View style={styles.lockedBadge}>
+                  <Ionicons name="lock-closed" size={10} color={colors.shield} />
+                  <Text style={styles.lockedText}>Mutlak</Text>
+                </View>
+              ) : isScheduledNow && rule.isActive ? (
+                <View style={styles.lockedBadge}>
+                  <Ionicons name="time" size={10} color={colors.shield} />
+                  <Text style={styles.lockedText}>Jadwal Aktif</Text>
+                </View>
+              ) : inCooldown && rule.isActive ? (
                 <View style={styles.cooldownBadge}>
                   <Ionicons name="hourglass-outline" size={10} color={colors.warning} />
                   <Text style={styles.cooldownText}>Jeda {cooldownRemMin}m</Text>
@@ -129,31 +156,68 @@ export function AppLimitCard({
         </Pressable>
       </View>
 
-      <View style={styles.progressSection}>
-        <View style={styles.progressLabels}>
-          <Text style={styles.usageLabel}>
-            <Text style={[styles.usageStrong, { color: barColor }]}>
-              {formatDurationMinutes(usedMinutes)}
-            </Text>{' '}
-            / {formatDurationMinutes(rule.dailyLimitMinutes)}
-          </Text>
-          <Text style={styles.opensText}>
-            {opensToday}× dibuka{rule.openLimitPerDay > 0 ? ` / ${rule.openLimitPerDay}×` : ''}
-          </Text>
+      {isAlwaysBlocked || isScheduleOnly ? (
+        <View style={styles.alwaysBlockedBar}>
+          <View style={styles.alwaysBlockedLeft}>
+            <Ionicons
+              name={isAlwaysBlocked ? 'ban-outline' : 'calendar-outline'}
+              size={14}
+              color={
+                !rule.isActive
+                  ? colors.textMuted
+                  : isAlwaysBlocked || isScheduledNow
+                    ? colors.shield
+                    : colors.primary
+              }
+            />
+            <Text
+              style={[
+                styles.alwaysBlockedText,
+                !rule.isActive
+                  ? { color: colors.textMuted }
+                  : !isAlwaysBlocked && !isScheduledNow
+                    ? { color: colors.primary }
+                    : undefined,
+              ]}
+            >
+              {!rule.isActive
+                ? 'Aturan dijeda'
+                : isAlwaysBlocked
+                  ? 'Diblokir penuh tanpa kuota harian'
+                  : isScheduledNow
+                    ? 'Sedang dikunci mutlak oleh jadwal'
+                    : 'Aktif otomatis saat jam jadwal'}
+            </Text>
+          </View>
+          <Text style={styles.opensText}>{opensToday}× dibuka</Text>
         </View>
+      ) : (
+        <View style={styles.progressSection}>
+          <View style={styles.progressLabels}>
+            <Text style={styles.usageLabel}>
+              <Text style={[styles.usageStrong, { color: barColor }]}>
+                {formatDurationMinutes(usedMinutes)}
+              </Text>{' '}
+              / {formatDurationMinutes(rule.dailyLimitMinutes)}
+            </Text>
+            <Text style={styles.opensText}>
+              {opensToday}× dibuka{rule.openLimitPerDay > 0 ? ` / ${rule.openLimitPerDay}×` : ''}
+            </Text>
+          </View>
 
-        <View style={styles.barTrack}>
-          <View
-            style={[
-              styles.barFill,
-              {
-                width: `${Math.max(ratio > 0 ? 4 : 0, Math.round(ratio * 100))}%`,
-                backgroundColor: barColor,
-              },
-            ]}
-          />
+          <View style={styles.barTrack}>
+            <View
+              style={[
+                styles.barFill,
+                {
+                  width: `${Math.max(ratio > 0 ? 4 : 0, Math.round(ratio * 100))}%`,
+                  backgroundColor: barColor,
+                },
+              ]}
+            />
+          </View>
         </View>
-      </View>
+      )}
     </Pressable>
   );
 }
@@ -308,5 +372,26 @@ const createStyles = (colors: ThemeColors) =>
     barFill: {
       height: '100%',
       borderRadius: 999,
+    },
+    alwaysBlockedBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      backgroundColor: colors.surfaceElevated,
+      borderRadius: 10,
+      borderWidth: 1,
+      borderColor: colors.border,
+      paddingHorizontal: 10,
+      paddingVertical: 7,
+    },
+    alwaysBlockedLeft: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+    },
+    alwaysBlockedText: {
+      fontSize: 11.5,
+      fontWeight: '700',
+      color: colors.shield,
     },
   });

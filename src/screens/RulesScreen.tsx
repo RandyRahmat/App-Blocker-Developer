@@ -1,6 +1,7 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { ComponentRef, useEffect, useMemo, useRef } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { AppBadgeIcon } from '../components/AppBadgeIcon';
 import { AppLimitCard } from '../components/AppLimitCard';
 import { GroupLimitCard } from '../components/GroupLimitCard';
 import { ShortFeedShieldCard } from '../components/ShortFeedShieldCard';
@@ -20,7 +21,7 @@ import {
   WebsiteRule,
 } from '../types/blocker';
 import { triggerSubtleFeedback } from '../utils/haptics';
-import { formatMinuteOfDay } from '../utils/timeFormat';
+import { formatMinuteOfDay, isScheduleActiveNow } from '../utils/timeFormat';
 
 interface RulesScreenProps {
   sectionTab: RulesSectionTab;
@@ -102,6 +103,11 @@ export function RulesScreen({
   const shortMap = useMemo(
     () => new Map(shortFeedRules.map((r) => [r.platformId, r])),
     [shortFeedRules],
+  );
+
+  const installedMap = useMemo(
+    () => new Map(installedApps.map((a) => [a.packageName, a])),
+    [installedApps],
   );
 
   return (
@@ -187,6 +193,15 @@ export function RulesScreen({
                 const memberGroupNames = groups
                   .filter((g) => g.isActive && g.packageNames.includes(rule.packageName))
                   .map((g) => g.name);
+                const scheduleNames = schedules
+                  .filter((s) => s.isActive && s.targetPackages.includes(rule.packageName))
+                  .map((s) => s.title);
+                const isScheduledNow = schedules.some(
+                  (s) =>
+                    isScheduleActiveNow(s) &&
+                    (s.targetPackages.includes(rule.packageName) ||
+                      (s.targetPackages.length === 0 && rule.isActive)),
+                );
                 return (
                   <AppLimitCard
                     key={rule.id}
@@ -195,6 +210,8 @@ export function RulesScreen({
                     opensToday={todayLog.opensByPkg[rule.packageName] ?? 0}
                     cooldownUntilMs={todayLog.cooldownUntilByPkg?.[rule.packageName] ?? 0}
                     groupNames={memberGroupNames}
+                    scheduleNames={scheduleNames}
+                    isScheduledNow={isScheduledNow}
                     onPressEdit={onEditAppRule}
                     onToggleActive={onToggleAppRule}
                   />
@@ -269,7 +286,7 @@ export function RulesScreen({
           <View style={styles.infoCard}>
             <Ionicons name="globe-outline" size={18} color={colors.primary} />
             <Text style={styles.infoCardText}>
-              Berjalan lewat inspeksi Address Bar browser (Chrome, Edge, Brave, Samsung Internet, Firefox, Opera) — tanpa VPN sehingga tidak bentrok dengan VPN lain.
+              Berjalan lewat inspeksi Address Bar di seluruh browser terinstal (Chrome, Brave, Vivaldi, Firefox, Zen, Helium, Titanium, Samsung, Edge, Opera, dll) — tanpa VPN sehingga tidak bentrok dengan VPN lain.
             </Text>
           </View>
 
@@ -367,6 +384,12 @@ export function RulesScreen({
                 sched.daysOfWeek.length === 7
                   ? 'Setiap Hari'
                   : sched.daysOfWeek.map((d) => DAY_SHORT_LABELS[d]).join(', ');
+              const activeNow = isScheduleActiveNow(sched);
+              const previewApps = sched.targetPackages
+                .slice(0, 5)
+                .map((pkg) => installedMap.get(pkg))
+                .filter((a): a is InstalledAppInfo => Boolean(a));
+              const extraAppCount = Math.max(0, sched.targetPackages.length - previewApps.length);
 
               return (
                 <Pressable
@@ -374,6 +397,7 @@ export function RulesScreen({
                   style={({ pressed }) => [
                     styles.scheduleCard,
                     !sched.isActive && styles.cardMuted,
+                    activeNow && styles.scheduleCardLive,
                     pressed && styles.cardPressed,
                   ]}
                   onPress={() => onEditSchedule(sched)}
@@ -391,17 +415,44 @@ export function RulesScreen({
                         />
                       </View>
                       <View style={styles.addTextCol}>
-                        <Text style={styles.scheduleTitle}>{sched.title}</Text>
+                        <View style={styles.scheduleTitleRow}>
+                          <Text style={styles.scheduleTitle} numberOfLines={1}>
+                            {sched.title}
+                          </Text>
+                          {activeNow ? (
+                            <View style={styles.liveScheduleBadge}>
+                              <Text style={styles.liveScheduleText}>Aktif Sekarang</Text>
+                            </View>
+                          ) : null}
+                        </View>
                         <Text style={styles.scheduleTime}>
                           {formatMinuteOfDay(sched.startMinuteOfDay)} –{' '}
                           {formatMinuteOfDay(sched.endMinuteOfDay)}  •  {daysText}
                         </Text>
                         <Text style={styles.scheduleTag}>
                           {sched.targetPackages.length > 0
-                            ? `${sched.targetPackages.length} aplikasi dikunci`
-                            : 'Semua aplikasi terpantau'}
-                          {sched.blockShortFeeds ? ' • Blokir Short Feeds' : ''}
+                            ? `Blokir Mutlak • ${sched.targetPackages.length} aplikasi`
+                            : 'Semua aplikasi berbatas'}
+                          {sched.blockShortFeeds ? ' • Short Feeds' : ''}
                         </Text>
+                        {previewApps.length > 0 ? (
+                          <View style={styles.schedIconsRow}>
+                            {previewApps.map((app) => (
+                              <AppBadgeIcon
+                                key={app.packageName}
+                                iconName={app.iconName}
+                                color={app.color}
+                                iconUri={app.iconUri}
+                                size={22}
+                                iconSize={12}
+                                borderRadius={6}
+                              />
+                            ))}
+                            {extraAppCount > 0 ? (
+                              <Text style={styles.schedMoreText}>+{extraAppCount}</Text>
+                            ) : null}
+                          </View>
+                        ) : null}
                       </View>
                     </View>
 
@@ -618,6 +669,9 @@ const createStyles = (colors: ThemeColors) =>
       borderColor: colors.border,
       padding: 14,
     },
+    scheduleCardLive: {
+      borderColor: colors.shield,
+    },
     cardMuted: {
       opacity: 0.68,
     },
@@ -625,10 +679,39 @@ const createStyles = (colors: ThemeColors) =>
       borderColor: colors.primary,
       opacity: 0.85,
     },
+    scheduleTitleRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+    },
     scheduleTitle: {
+      flexShrink: 1,
       fontSize: 14.5,
       fontWeight: '700',
       color: colors.text,
+    },
+    liveScheduleBadge: {
+      paddingHorizontal: 7,
+      paddingVertical: 2,
+      borderRadius: 999,
+      backgroundColor: colors.shieldBg,
+    },
+    liveScheduleText: {
+      fontSize: 10,
+      fontWeight: '700',
+      color: colors.shield,
+    },
+    schedIconsRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 5,
+      marginTop: 5,
+    },
+    schedMoreText: {
+      fontSize: 11,
+      fontWeight: '700',
+      color: colors.textMuted,
+      fontVariant: ['tabular-nums'],
     },
     scheduleTime: {
       fontSize: 12,
