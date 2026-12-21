@@ -441,9 +441,15 @@ class FocusAccessibilityService : AccessibilityService() {
       return
     }
 
-    // For Instagram Reels, YouTube Shorts, and Facebook Reels: gently step back to safe surface,
-    // then verify exit and escalate (Home tab click -> 2nd BACK -> CalmShield) if still stuck on Reels.
-    performGlobalAction(GLOBAL_ACTION_BACK)
+    // For Instagram Reels, YouTube Shorts, and Facebook Reels:
+    // Prefer clicking the visible Home/Feed tab (so switching away from Reels/Shorts tabs never exits the app).
+    // Fall back to a single GLOBAL_ACTION_BACK when in a full-screen viewer without a bottom tab bar.
+    val root = resolveWindowRootForPackage(pkg, null)
+    val homeTab = ShortFeedDetector.findSafeHomeTabNode(pkg, root)
+    val clickedHome = homeTab?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+    if (!clickedHome) {
+      performGlobalAction(GLOBAL_ACTION_BACK)
+    }
 
     val label = shortFeedLabel(platformId)
     val msg = if (isAllowanceExhausted) {
@@ -453,18 +459,16 @@ class FocusAccessibilityService : AccessibilityService() {
     }
     Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
-    scheduleShortFeedExitVerification(pkg, platformId, isAllowanceExhausted, blockedCount, attempt = 1)
+    scheduleShortFeedExitVerification(pkg, platformId, isAllowanceExhausted, blockedCount)
   }
 
   private fun scheduleShortFeedExitVerification(
     pkg: String,
     platformId: String,
     isAllowanceExhausted: Boolean,
-    blockedCount: Int,
-    attempt: Int
+    blockedCount: Int
   ) {
     cancelPendingShortVerify()
-    val delayMs = if (attempt == 1) 280L else 320L
     val runnable = Runnable {
       pendingShortVerifyRunnable = null
       val latestCfg = BlockerConfigStore.getConfig(this)
@@ -476,33 +480,24 @@ class FocusAccessibilityService : AccessibilityService() {
       val stillInShortFeed = ShortFeedDetector.detectActiveShortFeed(pkg, root, null)
       if (stillInShortFeed == null) return@Runnable
 
-      if (attempt == 1) {
-        val homeTab = ShortFeedDetector.findSafeHomeTabNode(pkg, root)
-        val clickedHome = homeTab?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
-        if (!clickedHome) {
-          performGlobalAction(GLOBAL_ACTION_BACK)
-        }
-        scheduleShortFeedExitVerification(
-          pkg = pkg,
-          platformId = platformId,
-          isAllowanceExhausted = isAllowanceExhausted,
-          blockedCount = blockedCount,
-          attempt = 2
-        )
-      } else {
-        // Fallback: if the app refused to leave Reels/Shorts via Back or Home tab, enforce CalmShield.
-        launchShield(
-          pkg = pkg,
-          appName = shortFeedLabel(platformId),
-          reasonTitle = if (isAllowanceExhausted) "Kuota Short Feed Habis" else "Short Feed Dinonaktifkan",
-          reasonSubtitle = "Perisai menahan ${shortFeedLabel(platformId)} agar waktumu tetap terjaga.",
-          statsText = "Ditahan ${blockedCount}× hari ini",
-          allowExtension = false
-        )
+      // Try Home tab once more if visible; never send a 2nd blind BACK (which could exit Home to Launcher).
+      val homeTab = ShortFeedDetector.findSafeHomeTabNode(pkg, root)
+      if (homeTab?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) {
+        return@Runnable
       }
+
+      // Fallback: if the app refused to leave Reels/Shorts, enforce CalmShield cleanly.
+      launchShield(
+        pkg = pkg,
+        appName = shortFeedLabel(platformId),
+        reasonTitle = if (isAllowanceExhausted) "Kuota Short Feed Habis" else "Short Feed Dinonaktifkan",
+        reasonSubtitle = "Perisai menahan ${shortFeedLabel(platformId)} agar waktumu tetap terjaga.",
+        statsText = "Ditahan ${blockedCount}× hari ini",
+        allowExtension = false
+      )
     }
     pendingShortVerifyRunnable = runnable
-    handler.postDelayed(runnable, delayMs)
+    handler.postDelayed(runnable, 450L)
   }
 
   private fun evaluateAndEnforceAppLimits(

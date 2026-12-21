@@ -5,8 +5,8 @@ import android.os.Build
 import android.view.accessibility.AccessibilityNodeInfo
 
 /**
- * Breadth-first, depth-bounded AccessibilityNodeInfo detector for social media short-form video feeds.
- * Only inspects known target packages so CPU overhead on other apps is strictly zero.
+ * Breadth-first, visibility-aware AccessibilityNodeInfo detector for social media short-form video feeds.
+ * Strictly separates Reels/Shorts full-screen viewers & selected tabs from Home Feeds, Stories, DM, and Profiles.
  */
 object ShortFeedDetector {
   const val PLATFORM_INSTAGRAM_REELS = "instagram_reels"
@@ -36,45 +36,27 @@ object ShortFeedDetector {
     "com.facebook.lite"
   )
 
-  // Keep strictly to "clips_*" identifiers so Instagram Stories ("reel_viewer_*") remain safe.
-  private val INSTAGRAM_REELS_VIEW_FRAGMENTS = listOf(
+  // Strictly full-screen Reels Viewer containers only (never inline feed clips_* or Stories reel_viewer_*).
+  private val INSTAGRAM_REELS_VIEWER_IDS = listOf(
     "clips_viewer_view_pager",
     "clips_viewer_root",
     "clips_viewer_recycler_view",
-    "clips_viewer",
-    "clips_video_container",
+    "clips_viewer_fragment",
     "clips_swipe_refresh_container",
-    "clips_media_container",
-    "clips_item_container",
-    "clips_ufi",
-    "clips_controls",
-    "clips_player",
-    "clips_action_bar",
     "clips_scrubber",
     "clips_seekbar",
     "clips_seek_bar",
-    "clips_overlay",
-    "clips_header",
-    "clips_title_bar",
-    "clips_camera_button",
-    "clips_view_pager",
-    "clips_recycler_view",
-    "clips_audio_attribution",
-    "clips_music_attribution",
-    "clips_root",
-    "clips_video_layout",
-    "clips_touch_container",
-    "clips_interactive_container"
+    "clips_action_bar"
   )
 
-  private val YOUTUBE_SHORTS_VIEW_FRAGMENTS = listOf(
+  // Strictly full-screen YouTube Shorts player IDs (never Home feed shorts_shelf or pivot tab buttons).
+  private val YOUTUBE_SHORTS_VIEWER_IDS = listOf(
     "reel_recycler",
     "reel_player_page_container",
     "reel_watch_fragment_root",
     "shorts_player_container",
     "reel_progress_bar",
     "reel_dyn_player",
-    "shorts_pivot_button",
     "reel_watch_player",
     "reel_vod_player",
     "reel_player_overlay",
@@ -82,16 +64,13 @@ object ShortFeedDetector {
     "shorts_video_container"
   )
 
-  private val FACEBOOK_REELS_VIEW_FRAGMENTS = listOf(
+  private val FACEBOOK_REELS_VIEWER_IDS = listOf(
     "fb_shorts_viewer",
     "reels_viewer_container",
     "fb_shorts_video_player",
     "reels_player",
     "fb_shorts_player",
-    "reels_root",
-    "reels_ufi",
-    "reels_overlay",
-    "reels_video_container"
+    "reels_root"
   )
 
   fun resolveTargetPlatformForPackage(packageName: String): String? {
@@ -106,7 +85,7 @@ object ShortFeedDetector {
 
   /**
    * Returns the detected Short-Feed platform ID if the user is currently inside a Reels/Shorts/TikTok feed,
-   * or null if they are safely using regular features (DM, Search, Long-form video, Story, Profile, etc.).
+   * or null if they are safely using regular features (Home feed, DM, Search, Long-form video, Story, Profile).
    */
   fun detectActiveShortFeed(
     packageName: String,
@@ -135,13 +114,19 @@ object ShortFeedDetector {
   }
 
   /**
-   * Finds a safe non-short-feed tab (e.g. Home / Feed) to tap if GLOBAL_ACTION_BACK fails to exit.
+   * Finds a visible, safe non-short-feed tab (e.g. Home / Feed) to tap so exiting Reels/Shorts tabs
+   * keeps the user inside the app (Home) instead of accidentally closing the app with BACK.
    */
   fun findSafeHomeTabNode(
     packageName: String,
     rootNode: AccessibilityNodeInfo?
   ): AccessibilityNodeInfo? {
     if (rootNode == null) return null
+
+    val rootRect = Rect()
+    rootNode.getBoundsInScreen(rootRect)
+    val screenHeight = rootRect.height().coerceAtLeast(1)
+    val bottomBarStartY = rootRect.top + (screenHeight * 0.72f).toInt()
 
     val targetIds = when {
       packageName in INSTAGRAM_PACKAGES -> listOf("feed_tab", "home_tab")
@@ -151,26 +136,35 @@ object ShortFeedDetector {
     }
     val targetDescs = setOf("home", "beranda", "feed", "home tab", "tab home", "tab beranda")
 
+    val nodeRect = Rect()
     val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
     queue.addLast(rootNode to 0)
     var visited = 0
-    val maxNodes = 500
+    val maxNodes = 600
     val maxDepth = 16
 
     while (queue.isNotEmpty() && visited < maxNodes) {
       val (node, depth) = queue.removeFirst()
       visited++
 
+      if (depth > 0 && !node.isVisibleToUser) continue
+
       val resId = node.viewIdResourceName?.lowercase() ?: ""
       if (resId.isNotEmpty() && targetIds.any { resId.contains(it) }) {
         val clickable = findClickableSelfOrAncestor(node)
-        if (clickable != null) return clickable
+        if (clickable != null && clickable.isVisibleToUser) return clickable
       }
 
       val desc = node.contentDescription?.toString()?.trim()?.lowercase() ?: ""
-      if (desc.isNotEmpty() && (desc in targetDescs || desc.startsWith("home,") || desc.startsWith("beranda,"))) {
-        val clickable = findClickableSelfOrAncestor(node)
-        if (clickable != null) return clickable
+      if (
+        desc.isNotEmpty() &&
+        (desc in targetDescs || desc.startsWith("home,") || desc.startsWith("beranda,"))
+      ) {
+        node.getBoundsInScreen(nodeRect)
+        if (nodeRect.top >= bottomBarStartY) {
+          val clickable = findClickableSelfOrAncestor(node)
+          if (clickable != null && clickable.isVisibleToUser) return clickable
+        }
       }
 
       if (depth < maxDepth) {
@@ -210,44 +204,32 @@ object ShortFeedDetector {
     return null
   }
 
-  private fun hasSelectedMarkerText(raw: CharSequence?): Boolean {
+  private fun hasSelectedStateDescription(raw: CharSequence?): Boolean {
     val text = raw?.toString()?.trim()?.lowercase() ?: return false
     if (text.isEmpty()) return false
     return text.contains("selected") ||
       text.contains("dipilih") ||
-      text.contains("terpilih") ||
-      text.contains("active") ||
-      text.contains("aktif")
+      text.contains("terpilih")
   }
 
   private fun isNodeSelfSelected(node: AccessibilityNodeInfo): Boolean {
     if (node.isSelected || node.isChecked) return true
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-      if (hasSelectedMarkerText(node.stateDescription)) return true
+      if (hasSelectedStateDescription(node.stateDescription)) return true
     }
-    if (hasSelectedMarkerText(node.contentDescription)) return true
     return false
   }
 
   private fun isTabNodeActive(node: AccessibilityNodeInfo): Boolean {
     if (isNodeSelfSelected(node)) return true
 
-    // Check ancestors (e.g., TabLayout / Compose tab wrapper holds selected state)
-    var parent = try {
+    // Check immediate parent (1 level only, e.g., Compose tab wrapper; never walk up to tab_bar/root)
+    val parent = try {
       node.parent
     } catch (_: Exception) {
       null
     }
-    var upSteps = 0
-    while (parent != null && upSteps < 4) {
-      if (isNodeSelfSelected(parent)) return true
-      parent = try {
-        parent.parent
-      } catch (_: Exception) {
-        null
-      }
-      upSteps++
-    }
+    if (parent != null && isNodeSelfSelected(parent)) return true
 
     // Check direct children up to 2 levels (e.g., clips_tab wrapper with selected child ImageView)
     val childCount = node.childCount
@@ -276,17 +258,15 @@ object ShortFeedDetector {
     if (text.isEmpty()) return false
     return text == "reels" ||
       text.startsWith("reels,") ||
-      text.startsWith("reels ") ||
-      text.startsWith("tab reels") ||
-      text.startsWith("watch reels") ||
-      text.startsWith("tonton reels")
+      text.startsWith("reels tab") ||
+      text.startsWith("tab reels")
   }
 
   private fun isShortsTabLabel(text: String): Boolean {
     if (text.isEmpty()) return false
     return text == "shorts" ||
       text.startsWith("shorts,") ||
-      text.startsWith("shorts ") ||
+      text.startsWith("shorts tab") ||
       text.startsWith("tab shorts")
   }
 
@@ -299,7 +279,9 @@ object ShortFeedDetector {
     val bottomBarStartY = rootRect.top + (screenHeight * 0.78f).toInt()
     val leftHeaderCutoffX = rootRect.left + (screenWidth * 0.45f).toInt()
 
-    var isDmOrStoriesOrSearch = false
+    var hasSafeSurfaceGuard = false
+    var hasFullScreenViewerId = false
+    var hasSelectedReelsTab = false
     var hasTopReelsHeader = false
     var hasReelsCameraAction = false
     var hasReelVideoCue = false
@@ -316,49 +298,54 @@ object ShortFeedDetector {
       val (node, depth) = queue.removeFirst()
       visited++
 
+      // Skip off-screen cached fragments/ViewPager pages (e.g., preloaded Camera/Reels when on Home)
+      if (depth > 0 && !node.isVisibleToUser) continue
+
       val resId = node.viewIdResourceName?.lowercase() ?: ""
       if (resId.isNotEmpty()) {
-        // Never block Instagram Stories ("reel_viewer_*") or DM threads
+        // Explicit safe-surface guards: Home, Profile, Explore search, Stories, DM
         if (
           resId.contains("direct_thread") ||
           resId.contains("row_thread_composer") ||
           resId.contains("reel_viewer") ||
-          resId.contains("action_bar_search_edit_text")
+          resId.contains("story_tray") ||
+          resId.contains("reel_tray") ||
+          resId.contains("action_bar_search_edit_text") ||
+          resId.contains("action_bar_inbox_button") ||
+          resId.contains("profile_header") ||
+          ((resId.contains("feed_tab") || resId.contains("profile_tab") || resId.contains("search_tab")) &&
+            isTabNodeActive(node))
         ) {
-          isDmOrStoriesOrSearch = true
-        }
-
-        for (frag in INSTAGRAM_REELS_VIEW_FRAGMENTS) {
-          if (resId.contains(frag)) {
-            return true
-          }
+          hasSafeSurfaceGuard = true
         }
 
         if (
           (resId.contains("clips_tab") || resId.contains("reels_tab") || resId.contains("tab_clips")) &&
           isTabNodeActive(node)
         ) {
-          return true
+          hasSelectedReelsTab = true
+        }
+
+        if (
+          !resId.contains("thumbnail") &&
+          !resId.contains("preview") &&
+          INSTAGRAM_REELS_VIEWER_IDS.any { resId.contains(it) }
+        ) {
+          node.getBoundsInScreen(nodeRect)
+          if (nodeRect.height() >= (screenHeight * 0.45f).toInt() || resId.contains("clips_action_bar") || resId.contains("clips_scrubber")) {
+            hasFullScreenViewerId = true
+          }
         }
       }
 
       val desc = node.contentDescription?.toString()?.trim()?.lowercase() ?: ""
       val text = node.text?.toString()?.trim()?.lowercase() ?: ""
 
-      if (isReelsTabLabel(desc) && isTabNodeActive(node)) {
-        return true
-      }
-
-      // Heuristic signals for Litho/Compose Reels Viewer when resource IDs are absent
-      if (
-        desc.contains("create a reel") ||
-        desc.contains("buat reel") ||
-        desc.contains("kamera reels") ||
-        desc.contains("reels camera") ||
-        desc.contains("remix this reel") ||
-        desc.contains("remix reel ini")
-      ) {
-        hasReelsCameraAction = true
+      if (isReelsTabLabel(desc)) {
+        node.getBoundsInScreen(nodeRect)
+        if (nodeRect.top >= bottomBarStartY && isTabNodeActive(node)) {
+          hasSelectedReelsTab = true
+        }
       }
 
       if (desc == "reels" || text == "reels") {
@@ -370,6 +357,17 @@ object ShortFeedDetector {
         ) {
           hasTopReelsHeader = true
         }
+      }
+
+      if (
+        desc.contains("create a reel") ||
+        desc.contains("buat reel") ||
+        desc.contains("kamera reels") ||
+        desc.contains("reels camera") ||
+        desc.contains("remix this reel") ||
+        desc.contains("remix reel ini")
+      ) {
+        hasReelsCameraAction = true
       }
 
       if (
@@ -392,75 +390,8 @@ object ShortFeedDetector {
         hasLikeOrCommentCue = true
       }
 
-      if (!isDmOrStoriesOrSearch && hasReelsCameraAction) {
-        return true
-      }
-      if (!isDmOrStoriesOrSearch && hasTopReelsHeader && (hasReelVideoCue || hasLikeOrCommentCue)) {
-        return true
-      }
-
-      if (depth < maxDepth) {
-        val count = node.childCount
-        for (i in 0 until count) {
-          val child = try {
-            node.getChild(i)
-          } catch (_: Exception) {
-            null
-          }
-          if (child != null) {
-            queue.addLast(child to (depth + 1))
-          }
-        }
-      }
-    }
-
-    return !isDmOrStoriesOrSearch && hasTopReelsHeader && (hasReelVideoCue || hasLikeOrCommentCue)
-  }
-
-  private fun detectYouTubeShorts(root: AccessibilityNodeInfo): Boolean {
-    val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
-    queue.addLast(root to 0)
-    var visited = 0
-    val maxNodes = 1200
-    val maxDepth = 26
-
-    var hasRemix = false
-    var hasDislike = false
-    var hasComments = false
-
-    while (queue.isNotEmpty() && visited < maxNodes) {
-      val (node, depth) = queue.removeFirst()
-      visited++
-
-      val resId = node.viewIdResourceName?.lowercase() ?: ""
-      if (resId.isNotEmpty()) {
-        for (frag in YOUTUBE_SHORTS_VIEW_FRAGMENTS) {
-          if (resId.contains(frag)) {
-            return true
-          }
-        }
-        if (
-          (resId.contains("pivot_bar_shorts") || resId.contains("shorts_tab")) &&
-          isTabNodeActive(node)
-        ) {
-          return true
-        }
-      }
-
-      val desc = node.contentDescription?.toString()?.trim()?.lowercase() ?: ""
-      if (isShortsTabLabel(desc) && isTabNodeActive(node)) {
-        return true
-      }
-
-      if (desc == "remix" || desc.contains("remix this short") || desc.contains("remix video ini")) {
-        hasRemix = true
-      } else if (desc.contains("dislike this video") || desc.contains("tidak suka video ini")) {
-        hasDislike = true
-      } else if (desc.startsWith("view ") && desc.contains("comment") || desc == "comments" || desc == "komentar") {
-        hasComments = true
-      }
-
-      if (hasRemix && hasDislike && hasComments) {
+      // Fast-exit if Reels tab is explicitly selected
+      if (hasSelectedReelsTab) {
         return true
       }
 
@@ -478,14 +409,23 @@ object ShortFeedDetector {
         }
       }
     }
+
+    // Never block when Home / Profile / Search / Stories / DM is clearly active
+    if (hasSafeSurfaceGuard) return false
+
+    if (hasFullScreenViewerId) return true
+    if (hasTopReelsHeader && (hasReelsCameraAction || (hasReelVideoCue && hasLikeOrCommentCue))) {
+      return true
+    }
+
     return false
   }
 
-  private fun detectFacebookReels(root: AccessibilityNodeInfo): Boolean {
+  private fun detectYouTubeShorts(root: AccessibilityNodeInfo): Boolean {
     val rootRect = Rect()
     root.getBoundsInScreen(rootRect)
     val screenHeight = rootRect.height().coerceAtLeast(1)
-    val topHeaderCutoffY = rootRect.top + (screenHeight * 0.22f).toInt()
+    val bottomBarStartY = rootRect.top + (screenHeight * 0.78f).toInt()
     val nodeRect = Rect()
 
     val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
@@ -494,6 +434,93 @@ object ShortFeedDetector {
     val maxNodes = 1200
     val maxDepth = 26
 
+    var hasSafeHomeTab = false
+    var hasSelectedShortsTab = false
+    var hasShortsViewerId = false
+    var hasRemix = false
+    var hasDislike = false
+    var hasComments = false
+
+    while (queue.isNotEmpty() && visited < maxNodes) {
+      val (node, depth) = queue.removeFirst()
+      visited++
+
+      if (depth > 0 && !node.isVisibleToUser) continue
+
+      val resId = node.viewIdResourceName?.lowercase() ?: ""
+      if (resId.isNotEmpty()) {
+        if (resId.contains("pivot_bar_home") && isTabNodeActive(node)) {
+          hasSafeHomeTab = true
+        }
+
+        if (
+          (resId.contains("pivot_bar_shorts") || resId.contains("shorts_pivot_button") || resId.contains("shorts_tab")) &&
+          isTabNodeActive(node)
+        ) {
+          hasSelectedShortsTab = true
+        }
+
+        if (YOUTUBE_SHORTS_VIEWER_IDS.any { resId.contains(it) }) {
+          hasShortsViewerId = true
+        }
+      }
+
+      val desc = node.contentDescription?.toString()?.trim()?.lowercase() ?: ""
+      if (isShortsTabLabel(desc)) {
+        node.getBoundsInScreen(nodeRect)
+        if (nodeRect.top >= bottomBarStartY && isTabNodeActive(node)) {
+          hasSelectedShortsTab = true
+        }
+      }
+
+      if (desc == "remix" || desc.contains("remix this short") || desc.contains("remix video ini")) {
+        hasRemix = true
+      } else if (desc.contains("dislike this video") || desc.contains("tidak suka video ini")) {
+        hasDislike = true
+      } else if ((desc.startsWith("view ") && desc.contains("comment")) || desc == "comments" || desc == "komentar") {
+        hasComments = true
+      }
+
+      if (hasSelectedShortsTab) {
+        return true
+      }
+
+      if (depth < maxDepth) {
+        val count = node.childCount
+        for (i in 0 until count) {
+          val child = try {
+            node.getChild(i)
+          } catch (_: Exception) {
+            null
+          }
+          if (child != null) {
+            queue.addLast(child to (depth + 1))
+          }
+        }
+      }
+    }
+
+    if (hasSafeHomeTab) return false
+    return hasShortsViewerId || (hasRemix && hasDislike && hasComments)
+  }
+
+  private fun detectFacebookReels(root: AccessibilityNodeInfo): Boolean {
+    val rootRect = Rect()
+    root.getBoundsInScreen(rootRect)
+    val screenHeight = rootRect.height().coerceAtLeast(1)
+    val topHeaderCutoffY = rootRect.top + (screenHeight * 0.22f).toInt()
+    val bottomBarStartY = rootRect.top + (screenHeight * 0.78f).toInt()
+    val nodeRect = Rect()
+
+    val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+    queue.addLast(root to 0)
+    var visited = 0
+    val maxNodes = 1200
+    val maxDepth = 26
+
+    var hasSafeHomeTab = false
+    var hasSelectedReelsTab = false
+    var hasViewerId = false
     var hasTopReelsHeader = false
     var hasCreateReel = false
     var hasReelsInteraction = false
@@ -502,23 +529,29 @@ object ShortFeedDetector {
       val (node, depth) = queue.removeFirst()
       visited++
 
+      if (depth > 0 && !node.isVisibleToUser) continue
+
       val resId = node.viewIdResourceName?.lowercase() ?: ""
       if (resId.isNotEmpty()) {
-        for (frag in FACEBOOK_REELS_VIEW_FRAGMENTS) {
-          if (resId.contains(frag)) {
-            return true
-          }
+        if ((resId.contains("feed_tab") || resId.contains("home_tab")) && isTabNodeActive(node)) {
+          hasSafeHomeTab = true
         }
         if (resId.contains("reels_tab") && isTabNodeActive(node)) {
-          return true
+          hasSelectedReelsTab = true
+        }
+        if (FACEBOOK_REELS_VIEWER_IDS.any { resId.contains(it) }) {
+          hasViewerId = true
         }
       }
 
       val desc = node.contentDescription?.toString()?.trim()?.lowercase() ?: ""
       val text = node.text?.toString()?.trim()?.lowercase() ?: ""
 
-      if (isReelsTabLabel(desc) && isTabNodeActive(node)) {
-        return true
+      if (isReelsTabLabel(desc)) {
+        node.getBoundsInScreen(nodeRect)
+        if (nodeRect.top >= bottomBarStartY && isTabNodeActive(node)) {
+          hasSelectedReelsTab = true
+        }
       }
 
       if (desc.contains("create reel") || desc.contains("buat reel")) {
@@ -526,7 +559,7 @@ object ShortFeedDetector {
       }
       if (desc == "reels" || text == "reels") {
         node.getBoundsInScreen(nodeRect)
-        if (nodeRect.top in rootRect.top until topHeaderCutoffY) {
+        if (nodeRect.top in rootRect.top until topHeaderCutoffY && nodeRect.bottom < bottomBarStartY) {
           hasTopReelsHeader = true
         }
       }
@@ -541,7 +574,7 @@ object ShortFeedDetector {
         hasReelsInteraction = true
       }
 
-      if (hasCreateReel && (hasTopReelsHeader || hasReelsInteraction)) {
+      if (hasSelectedReelsTab) {
         return true
       }
 
@@ -559,6 +592,8 @@ object ShortFeedDetector {
         }
       }
     }
-    return false
+
+    if (hasSafeHomeTab) return false
+    return hasViewerId || (hasCreateReel && hasTopReelsHeader && hasReelsInteraction)
   }
 }
