@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="blocker_a11y_service_label">App Blocker • Perisai Fokus &amp; Short Feed</string>
+  <string name="blocker_a11y_service_description">Memantau batas durasi aplikasi pilihan Anda dan menutup otomatis Short Feeds (Instagram Reels, YouTube Shorts, TikTok, Facebook Reels). Berjalan 100% lokal di perangkat tanpa membaca teks ketikan pribadi atau mengirim data keluar.</string>
+</resources>

@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+  android:layout_width="match_parent"
+  android:layout_height="wrap_content"
+  android:gravity="center_vertical"
+  android:orientation="horizontal"
+  android:paddingTop="2dp"
+  android:paddingBottom="2dp">
+
+  <TextView
+    android:id="@+id/txt_focus_status"
+    android:layout_width="0dp"
+    android:layout_height="wrap_content"
+    android:layout_marginEnd="10dp"
+    android:layout_weight="1"
+    android:ellipsize="end"
+    android:maxLines="1"
+    android:textColor="@color/focus_notif_title"
+    android:textSize="13sp"
+    android:textStyle="bold" />
+
+  <FrameLayout
+    android:id="@+id/btn_focus_container"
+    android:layout_width="wrap_content"
+    android:layout_height="30dp">
+
+    <ImageView
+      android:id="@+id/btn_focus_bg"
+      android:layout_width="match_parent"
+      android:layout_height="match_parent"
+      android:contentDescription="@null"
+      android:scaleType="fitXY"
+      android:src="@drawable/bg_focus_button" />
+
+    <TextView
+      android:id="@+id/btn_focus_label"
+      android:layout_width="wrap_content"
+      android:layout_height="match_parent"
+      android:gravity="center"
+      android:paddingStart="12dp"
+      android:paddingEnd="12dp"
+      android:text="+ Fokus"
+      android:textColor="#FFFFFF"
+      android:textSize="12sp"
+      android:textStyle="bold" />
+  </FrameLayout>
+</LinearLayout>

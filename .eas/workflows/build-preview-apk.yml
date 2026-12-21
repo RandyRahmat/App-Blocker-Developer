@@ -1,0 +1,21 @@
+name: Build Preview APK
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'modules/**'
+      - 'app.json'
+      - 'app.config.js'
+      - 'package.json'
+      - 'eas.json'
+  workflow_dispatch: {}
+
+jobs:
+  build_android_preview:
+    name: Build Android Preview APK
+    type: build
+    params:
+      platform: android
+      profile: preview

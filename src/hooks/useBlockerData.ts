@@ -1,0 +1,904 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState, Platform } from 'react-native';
+import {
+  addEngineEventListener,
+  getNativeInstalledApps,
+  getNativeTodayRuntimeSnapshot,
+  isBlockerEngineNativeAvailable,
+  resolveNativePackagesMeta,
+  syncNativeEngineConfig,
+} from '../../modules/blocker-engine';
+import { POPULAR_APPS_CATALOG, SHORT_FEED_PLATFORMS, ShortFeedPlatformMeta } from '../constants/defaults';
+import { ActiveTheme } from '../constants/theme';
+import { StrictnessLevel } from '../services/commitmentLock';
+import { formatFocusStatusTitle } from '../services/notifications';
+import {
+  createDefaultBlockerState,
+  EMPTY_QUICK_FOCUS,
+  loadBlockerState,
+  loadQuickFocusSession,
+  lookupCatalogAppMeta,
+  saveBlockerState,
+  saveQuickFocusSession,
+} from '../services/storage';
+import {
+  AppLimitGroup,
+  AppLimitRule,
+  BlockerNotificationSettings,
+  BlockerState,
+  DailyFocusLog,
+  FocusSchedule,
+  InstalledAppInfo,
+  NewAppLimitRuleInput,
+  NewFocusScheduleInput,
+  NewWebsiteRuleInput,
+  QuickFocusSession,
+  ShortFeedMode,
+  ShortFeedPlatformId,
+  WebsiteRule,
+} from '../types/blocker';
+import {
+  calculateFocusStreak,
+  computeTotalDailyBudgetMinutes,
+  computeTrackedUsageSeconds,
+  createEmptyDailyLog,
+  estimateSavedMinutesForLog,
+  getTodayIsoDate,
+  sumRecordValues,
+} from '../utils/timeFormat';
+
+interface UseBlockerDataParams {
+  activeTheme: ActiveTheme;
+  accentColor: string;
+  strictnessLevel: StrictnessLevel;
+  notificationSettings: BlockerNotificationSettings;
+}
+
+export function useBlockerData({
+  activeTheme,
+  accentColor,
+  strictnessLevel,
+  notificationSettings,
+}: UseBlockerDataParams) {
+  const [loading, setLoading] = useState(true);
+  const [state, setState] = useState<BlockerState>(() => createDefaultBlockerState());
+  const [quickFocus, setQuickFocus] = useState<QuickFocusSession>(EMPTY_QUICK_FOCUS);
+  const [installedApps, setInstalledApps] = useState<InstalledAppInfo[]>(POPULAR_APPS_CATALOG);
+  const [extraResolvedApps, setExtraResolvedApps] = useState<Record<string, InstalledAppInfo>>({});
+  const [installedAppsLoaded, setInstalledAppsLoaded] = useState(false);
+  const [refreshingApps, setRefreshingApps] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const installedAppsLoadedRef = useRef(false);
+  installedAppsLoadedRef.current = installedAppsLoaded;
+  const resolvedMetaAttemptedRef = useRef<Set<string>>(new Set());
+  const installedPkgSetRef = useRef<Set<string>>(new Set());
+
+  const todayIso = getTodayIsoDate();
+  const nativeAvailable = Platform.OS === 'android' && isBlockerEngineNativeAvailable();
+
+  const refreshInstalledApps = useCallback(async () => {
+    if (!nativeAvailable) return;
+    setRefreshingApps(true);
+    try {
+      // Load labels immediately first if icons aren't loaded yet, then load full icons
+      if (!installedAppsLoadedRef.current) {
+        const fastApps = await getNativeInstalledApps(false);
+        if (fastApps.length > 0) {
+          const fastMerged: InstalledAppInfo[] = fastApps.map((item) => {
+            const meta = lookupCatalogAppMeta(item.packageName, item.appName);
+            return {
+              packageName: item.packageName,
+              appName: item.appName || meta.appName,
+              iconName: meta.iconName,
+              color: meta.color,
+              categoryLabel: meta.categoryLabel,
+              iconUri: null,
+            };
+          });
+          installedPkgSetRef.current = new Set(fastMerged.map((a) => a.packageName));
+          setInstalledApps(fastMerged);
+          setInstalledAppsLoaded(true);
+        }
+      }
+
+      const nativeApps = await getNativeInstalledApps(true);
+      if (nativeApps.length > 0) {
+        const merged: InstalledAppInfo[] = nativeApps.map((item) => {
+          const meta = lookupCatalogAppMeta(item.packageName, item.appName);
+          return {
+            packageName: item.packageName,
+            appName: item.appName || meta.appName,
+            iconName: meta.iconName,
+            color: meta.color,
+            categoryLabel: meta.categoryLabel,
+            iconUri: item.iconUri ?? null,
+          };
+        });
+        installedPkgSetRef.current = new Set(merged.map((a) => a.packageName));
+        setInstalledApps(merged);
+        setInstalledAppsLoaded(true);
+      }
+    } catch {
+      // keep existing catalog on transient native failure
+    } finally {
+      setRefreshingApps(false);
+    }
+  }, [nativeAvailable]);
+
+  // Load persisted state + installed device apps
+  useEffect(() => {
+    let mounted = true;
+    Promise.all([loadBlockerState(), loadQuickFocusSession()]).then(
+      ([loadedState, loadedQuickFocus]) => {
+        if (!mounted) return;
+        setState(loadedState);
+        setQuickFocus(loadedQuickFocus);
+        setLoading(false);
+      },
+    );
+
+    if (nativeAvailable) {
+      void refreshInstalledApps();
+    }
+
+    return () => {
+      mounted = false;
+    };
+  }, [nativeAvailable, refreshInstalledApps]);
+
+  const persistState = useCallback((updater: (prev: BlockerState) => BlockerState) => {
+    setState((prev) => {
+      const next = updater(prev);
+      void saveBlockerState(next);
+      return next;
+    });
+  }, []);
+
+  // Reconcile runtime usage snapshot from native Kotlin engine
+  const syncFromNativeRuntime = useCallback(async () => {
+    if (!nativeAvailable) return;
+    try {
+      const raw = await getNativeTodayRuntimeSnapshot();
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as {
+        date?: string;
+        usageSeconds?: Record<string, number>;
+        openCounts?: Record<string, number>;
+        cooldownUntil?: Record<string, number>;
+        extensionMinutes?: Record<string, number>;
+        shortBlocked?: Record<string, number>;
+        shortSeconds?: Record<string, number>;
+        websiteBlocked?: Record<string, number>;
+        interventions?: number;
+      };
+      const dateKey = parsed.date || getTodayIsoDate();
+
+      // Resolve real app names & icons for any usage packages not present in launcher list
+      const usagePkgs = Object.keys(parsed.usageSeconds ?? {});
+      const missingPkgs = usagePkgs.filter(
+        (pkg) =>
+          !installedPkgSetRef.current.has(pkg) &&
+          !resolvedMetaAttemptedRef.current.has(pkg),
+      );
+      if (missingPkgs.length > 0) {
+        for (const p of missingPkgs) {
+          resolvedMetaAttemptedRef.current.add(p);
+        }
+        void resolveNativePackagesMeta(missingPkgs)
+          .then((resolvedList) => {
+            if (resolvedList.length === 0) return;
+            setExtraResolvedApps((prev) => {
+              const next = { ...prev };
+              for (const item of resolvedList) {
+                const meta = lookupCatalogAppMeta(item.packageName, item.appName);
+                next[item.packageName] = {
+                  packageName: item.packageName,
+                  appName: item.appName || meta.appName,
+                  iconName: meta.iconName,
+                  color: meta.color,
+                  categoryLabel: meta.categoryLabel,
+                  iconUri: item.iconUri ?? null,
+                };
+              }
+              return next;
+            });
+          })
+          .catch(() => {});
+      }
+
+      persistState((prev) => {
+        const budgetSnapshot = computeTotalDailyBudgetMinutes(prev.appRules, prev.groups);
+        const existing = prev.dailyLogs[dateKey] ?? createEmptyDailyLog(dateKey, budgetSnapshot);
+
+        const nextLog: DailyFocusLog = {
+          ...existing,
+          date: dateKey,
+          usageSecondsByPkg: {
+            ...existing.usageSecondsByPkg,
+            ...(parsed.usageSeconds ?? {}),
+          },
+          opensByPkg: {
+            ...existing.opensByPkg,
+            ...(parsed.openCounts ?? {}),
+          },
+          cooldownUntilByPkg: {
+            ...(existing.cooldownUntilByPkg ?? {}),
+            ...(parsed.cooldownUntil ?? {}),
+          },
+          extensionMinutesByPkg: {
+            ...existing.extensionMinutesByPkg,
+            ...(parsed.extensionMinutes ?? {}),
+          },
+          shortBlockedByPlatform: {
+            ...existing.shortBlockedByPlatform,
+            ...(parsed.shortBlocked ?? {}),
+          },
+          shortSecondsByPlatform: {
+            ...existing.shortSecondsByPlatform,
+            ...(parsed.shortSeconds ?? {}),
+          },
+          websiteBlockedByPattern: {
+            ...(existing.websiteBlockedByPattern ?? {}),
+            ...(parsed.websiteBlocked ?? {}),
+          },
+          interventionsCount: Math.max(
+            existing.interventionsCount,
+            typeof parsed.interventions === 'number' ? parsed.interventions : 0,
+          ),
+          budgetMinutesSnapshot: budgetSnapshot,
+        };
+
+        return {
+          ...prev,
+          dailyLogs: {
+            ...prev.dailyLogs,
+            [dateKey]: nextLog,
+          },
+        };
+      });
+    } catch {
+      // ignore malformed snapshot
+    }
+  }, [nativeAvailable, persistState]);
+
+  useEffect(() => {
+    if (loading || !nativeAvailable) return;
+    void syncFromNativeRuntime();
+
+    const appSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        void syncFromNativeRuntime();
+        void refreshInstalledApps();
+      }
+    });
+
+    const engineSub = addEngineEventListener(() => {
+      void syncFromNativeRuntime();
+    });
+
+    const pollInterval = setInterval(() => {
+      if (AppState.currentState === 'active') {
+        void syncFromNativeRuntime();
+      }
+    }, 6000);
+
+    return () => {
+      appSub.remove();
+      engineSub?.remove();
+      clearInterval(pollInterval);
+    };
+  }, [loading, nativeAvailable, syncFromNativeRuntime, refreshInstalledApps]);
+
+  // Live ticker for active Quick Focus countdown
+  useEffect(() => {
+    if (!quickFocus.active) return;
+    const timer = setInterval(() => {
+      const current = Date.now();
+      setNowMs(current);
+      if (current >= quickFocus.endsAtMs) {
+        const completedMinutes = quickFocus.durationMinutes;
+        const empty = EMPTY_QUICK_FOCUS;
+        setQuickFocus(empty);
+        void saveQuickFocusSession(empty);
+
+        const dateKey = getTodayIsoDate();
+        persistState((prev) => {
+          const budget = computeTotalDailyBudgetMinutes(prev.appRules, prev.groups);
+          const curLog = prev.dailyLogs[dateKey] ?? createEmptyDailyLog(dateKey, budget);
+          return {
+            ...prev,
+            dailyLogs: {
+              ...prev.dailyLogs,
+              [dateKey]: {
+                ...curLog,
+                focusSessionsCompleted: curLog.focusSessionsCompleted + 1,
+                focusSessionMinutes: curLog.focusSessionMinutes + completedMinutes,
+              },
+            },
+          };
+        });
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [quickFocus, persistState]);
+
+  const allKnownApps = useMemo(() => {
+    const extras = Object.values(extraResolvedApps);
+    if (extras.length === 0) return installedApps;
+    const seen = new Set(installedApps.map((a) => a.packageName));
+    const combined = [...installedApps];
+    for (const item of extras) {
+      if (!seen.has(item.packageName)) {
+        combined.push(item);
+      }
+    }
+    return combined;
+  }, [installedApps, extraResolvedApps]);
+
+  const installedAppMap = useMemo(
+    () => new Map(allKnownApps.map((app) => [app.packageName, app])),
+    [allKnownApps],
+  );
+
+  const visibleShortFeedPlatforms: ShortFeedPlatformMeta[] = useMemo(() => {
+    const filterByInstalled = nativeAvailable && installedAppsLoaded;
+    return SHORT_FEED_PLATFORMS.reduce<ShortFeedPlatformMeta[]>((acc, meta) => {
+      const matchedPkg = meta.packages.find((pkg) => installedAppMap.has(pkg));
+      if (filterByInstalled && !matchedPkg) {
+        return acc;
+      }
+      const matchedApp = matchedPkg ? installedAppMap.get(matchedPkg) : undefined;
+      acc.push({
+        ...meta,
+        iconUri: matchedApp?.iconUri ?? null,
+      });
+      return acc;
+    }, []);
+  }, [nativeAvailable, installedAppsLoaded, installedAppMap]);
+
+  const visibleAppRules: AppLimitRule[] = useMemo(() => {
+    const filterByInstalled = nativeAvailable && installedAppsLoaded;
+    const tiktokMeta = SHORT_FEED_PLATFORMS.find((p) => p.id === 'tiktok');
+
+    return state.appRules.reduce<AppLimitRule[]>((acc, rule) => {
+      let resolvedPkg = rule.packageName;
+      let installed = installedAppMap.get(resolvedPkg);
+
+      // Remap starter TikTok rule if user's region uses global/lite TikTok package
+      if (!installed && filterByInstalled && rule.id === 'rule-tiktok' && tiktokMeta) {
+        const altPkg = tiktokMeta.packages.find((p) => installedAppMap.has(p));
+        if (altPkg) {
+          resolvedPkg = altPkg;
+          installed = installedAppMap.get(altPkg);
+        }
+      }
+
+      if (filterByInstalled && !installed) {
+        return acc;
+      }
+
+      acc.push(
+        installed
+          ? {
+              ...rule,
+              packageName: resolvedPkg,
+              appName: installed.appName || rule.appName,
+              iconUri: installed.iconUri ?? rule.iconUri ?? null,
+            }
+          : rule,
+      );
+      return acc;
+    }, []);
+  }, [nativeAvailable, installedAppsLoaded, installedAppMap, state.appRules]);
+
+  const totalBudgetMinutes = useMemo(
+    () => computeTotalDailyBudgetMinutes(visibleAppRules, state.groups),
+    [visibleAppRules, state.groups],
+  );
+
+  const todayLog = useMemo(
+    () => state.dailyLogs[todayIso] ?? createEmptyDailyLog(todayIso, totalBudgetMinutes),
+    [state.dailyLogs, todayIso, totalBudgetMinutes],
+  );
+
+  const usedTrackedSecondsToday = useMemo(
+    () => computeTrackedUsageSeconds(todayLog, visibleAppRules, state.groups),
+    [todayLog, visibleAppRules, state.groups],
+  );
+
+  const usedMinutesToday = Math.floor(usedTrackedSecondsToday / 60);
+  const remainingBudgetMinutes = Math.max(0, totalBudgetMinutes - usedMinutesToday);
+  const shortsBlockedToday = useMemo(
+    () => sumRecordValues(todayLog.shortBlockedByPlatform),
+    [todayLog.shortBlockedByPlatform],
+  );
+  const savedMinutesToday = useMemo(() => estimateSavedMinutesForLog(todayLog), [todayLog]);
+
+  const streakDays = useMemo(
+    () => calculateFocusStreak(state.dailyLogs, todayIso, totalBudgetMinutes),
+    [state.dailyLogs, todayIso, totalBudgetMinutes],
+  );
+
+  // Sync configuration down to Native Kotlin Engine whenever rules, theme, strictness, or quick focus change
+  useEffect(() => {
+    if (loading || !nativeAvailable) return;
+
+    const statusPreviewTitle = formatFocusStatusTitle(notificationSettings.statusTemplate, {
+      remainingBudgetMinutes,
+      usedMinutesToday,
+      shortsBlockedToday,
+      streakDays,
+      masterEnabled: state.masterEnabled,
+      quickFocusActive: quickFocus.active && quickFocus.endsAtMs > Date.now(),
+      accentColor,
+    });
+
+    const nativePayload = {
+      masterEnabled: state.masterEnabled,
+      strictnessLevel,
+      themeMode: activeTheme,
+      accentColor,
+      gentleReminderEnabled: notificationSettings.gentleReminderEnabled,
+      quickFocusUntilMs: quickFocus.active ? quickFocus.endsAtMs : 0,
+      quickFocusTitle: quickFocus.title,
+      quickFocusStrict: quickFocus.strict,
+      quickFocusPackages: quickFocus.targetPackages,
+      appRules: visibleAppRules,
+      groups: state.groups,
+      shortFeedRules: state.shortFeedRules,
+      websiteRules: state.websiteRules,
+      schedules: state.schedules,
+      focusNotificationEnabled: notificationSettings.ongoingStatusEnabled,
+      focusNotificationTitle: statusPreviewTitle,
+      focusNotificationButton: quickFocus.active ? 'Fokus Aktif' : '+ Fokus',
+    };
+
+    void syncNativeEngineConfig(JSON.stringify(nativePayload)).catch(() => {});
+  }, [
+    loading,
+    nativeAvailable,
+    state,
+    visibleAppRules,
+    visibleShortFeedPlatforms,
+    quickFocus,
+    activeTheme,
+    accentColor,
+    strictnessLevel,
+    notificationSettings,
+    remainingBudgetMinutes,
+    usedMinutesToday,
+    shortsBlockedToday,
+    streakDays,
+  ]);
+
+  // Actions
+  const toggleMasterShield = useCallback(() => {
+    persistState((prev) => ({
+      ...prev,
+      masterEnabled: !prev.masterEnabled,
+    }));
+  }, [persistState]);
+
+  const upsertAppRule = useCallback(
+    (input: NewAppLimitRuleInput, editingId?: string) => {
+      persistState((prev) => {
+        const existingIndex = prev.appRules.findIndex(
+          (r) => r.id === editingId || r.packageName === input.packageName,
+        );
+        const nextRules = [...prev.appRules];
+        if (existingIndex >= 0) {
+          const current = nextRules[existingIndex];
+          nextRules[existingIndex] = {
+            ...current,
+            packageName: input.packageName,
+            appName: input.appName,
+            iconName: input.iconName,
+            color: input.color,
+            iconUri: input.iconUri ?? current.iconUri ?? null,
+            dailyLimitMinutes: input.dailyLimitMinutes,
+            sessionLimitMinutes: input.sessionLimitMinutes,
+            cooldownMinutes: input.cooldownMinutes,
+            openLimitPerDay: input.openLimitPerDay,
+            groupId: input.groupId,
+            isActive: input.isActive ?? current.isActive,
+          };
+        } else {
+          nextRules.unshift({
+            id: `rule-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            packageName: input.packageName,
+            appName: input.appName,
+            iconName: input.iconName,
+            color: input.color,
+            iconUri: input.iconUri ?? null,
+            dailyLimitMinutes: input.dailyLimitMinutes,
+            sessionLimitMinutes: input.sessionLimitMinutes,
+            cooldownMinutes: input.cooldownMinutes,
+            openLimitPerDay: input.openLimitPerDay,
+            groupId: input.groupId,
+            isActive: input.isActive ?? true,
+            createdAt: Date.now(),
+          });
+        }
+
+        const nextBudget = computeTotalDailyBudgetMinutes(nextRules, prev.groups);
+        const curToday = prev.dailyLogs[todayIso] ?? createEmptyDailyLog(todayIso, nextBudget);
+        return {
+          ...prev,
+          appRules: nextRules,
+          dailyLogs: {
+            ...prev.dailyLogs,
+            [todayIso]: {
+              ...curToday,
+              budgetMinutesSnapshot: nextBudget,
+            },
+          },
+        };
+      });
+    },
+    [persistState, todayIso],
+  );
+
+  const toggleAppRule = useCallback(
+    (ruleId: string) => {
+      persistState((prev) => {
+        const nextRules = prev.appRules.map((r) =>
+          r.id === ruleId ? { ...r, isActive: !r.isActive } : r,
+        );
+        const nextBudget = computeTotalDailyBudgetMinutes(nextRules, prev.groups);
+        const curToday = prev.dailyLogs[todayIso] ?? createEmptyDailyLog(todayIso, nextBudget);
+        return {
+          ...prev,
+          appRules: nextRules,
+          dailyLogs: {
+            ...prev.dailyLogs,
+            [todayIso]: {
+              ...curToday,
+              budgetMinutesSnapshot: nextBudget,
+            },
+          },
+        };
+      });
+    },
+    [persistState, todayIso],
+  );
+
+  const deleteAppRule = useCallback(
+    (ruleId: string) => {
+      persistState((prev) => {
+        const nextRules = prev.appRules.filter((r) => r.id !== ruleId);
+        const nextBudget = computeTotalDailyBudgetMinutes(nextRules, prev.groups);
+        const curToday = prev.dailyLogs[todayIso] ?? createEmptyDailyLog(todayIso, nextBudget);
+        return {
+          ...prev,
+          appRules: nextRules,
+          dailyLogs: {
+            ...prev.dailyLogs,
+            [todayIso]: {
+              ...curToday,
+              budgetMinutesSnapshot: nextBudget,
+            },
+          },
+        };
+      });
+    },
+    [persistState, todayIso],
+  );
+
+  const restoreAppRule = useCallback(
+    (rule: AppLimitRule) => {
+      persistState((prev) => {
+        if (prev.appRules.some((r) => r.id === rule.id)) return prev;
+        const nextRules = [rule, ...prev.appRules];
+        return {
+          ...prev,
+          appRules: nextRules,
+        };
+      });
+    },
+    [persistState],
+  );
+
+  const updateShortFeedRule = useCallback(
+    (
+      platformId: ShortFeedPlatformId,
+      patch: Partial<{ enabled: boolean; mode: ShortFeedMode; allowanceMinutes: number }>,
+    ) => {
+      persistState((prev) => ({
+        ...prev,
+        shortFeedRules: prev.shortFeedRules.map((item) =>
+          item.platformId === platformId ? { ...item, ...patch } : item,
+        ),
+      }));
+    },
+    [persistState],
+  );
+
+  const upsertWebsiteRule = useCallback(
+    (input: NewWebsiteRuleInput, editingId?: string) => {
+      const normalizedPattern = input.pattern
+        .trim()
+        .toLowerCase()
+        .replace(/^https?:\/\//, '')
+        .replace(/^(www\.|m\.|mobile\.)/, '')
+        .replace(/[?#].*$/, '')
+        .replace(/\/+$/, '');
+
+      if (!normalizedPattern) return;
+
+      persistState((prev) => {
+        const existingIdx = prev.websiteRules.findIndex(
+          (w) => w.id === editingId || w.pattern === normalizedPattern,
+        );
+        const nextRules = [...prev.websiteRules];
+        if (existingIdx >= 0) {
+          const cur = nextRules[existingIdx];
+          nextRules[existingIdx] = {
+            ...cur,
+            pattern: normalizedPattern,
+            label: input.label.trim() || normalizedPattern,
+            scheduleOnly: input.scheduleOnly,
+            isActive: input.isActive ?? cur.isActive,
+          };
+        } else {
+          const created: WebsiteRule = {
+            id: `web-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            pattern: normalizedPattern,
+            label: input.label.trim() || normalizedPattern,
+            scheduleOnly: input.scheduleOnly,
+            isActive: input.isActive ?? true,
+            createdAt: Date.now(),
+          };
+          nextRules.unshift(created);
+        }
+        return {
+          ...prev,
+          websiteRules: nextRules,
+        };
+      });
+    },
+    [persistState],
+  );
+
+  const toggleWebsiteRule = useCallback(
+    (ruleId: string) => {
+      persistState((prev) => ({
+        ...prev,
+        websiteRules: prev.websiteRules.map((w) =>
+          w.id === ruleId ? { ...w, isActive: !w.isActive } : w,
+        ),
+      }));
+    },
+    [persistState],
+  );
+
+  const deleteWebsiteRule = useCallback(
+    (ruleId: string) => {
+      persistState((prev) => ({
+        ...prev,
+        websiteRules: prev.websiteRules.filter((w) => w.id !== ruleId),
+      }));
+    },
+    [persistState],
+  );
+
+  const upsertSchedule = useCallback(
+    (input: NewFocusScheduleInput, editingId?: string) => {
+      persistState((prev) => {
+        if (editingId) {
+          return {
+            ...prev,
+            schedules: prev.schedules.map((s) =>
+              s.id === editingId
+                ? {
+                    ...s,
+                    ...input,
+                    isActive: input.isActive ?? s.isActive,
+                  }
+                : s,
+            ),
+          };
+        }
+        const created: FocusSchedule = {
+          id: `sched-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          title: input.title,
+          iconName: input.iconName,
+          daysOfWeek: input.daysOfWeek,
+          startMinuteOfDay: input.startMinuteOfDay,
+          endMinuteOfDay: input.endMinuteOfDay,
+          blockShortFeeds: input.blockShortFeeds,
+          targetPackages: input.targetPackages,
+          isActive: input.isActive ?? true,
+        };
+        return {
+          ...prev,
+          schedules: [created, ...prev.schedules],
+        };
+      });
+    },
+    [persistState],
+  );
+
+  const toggleSchedule = useCallback(
+    (scheduleId: string) => {
+      persistState((prev) => ({
+        ...prev,
+        schedules: prev.schedules.map((s) =>
+          s.id === scheduleId ? { ...s, isActive: !s.isActive } : s,
+        ),
+      }));
+    },
+    [persistState],
+  );
+
+  const deleteSchedule = useCallback(
+    (scheduleId: string) => {
+      persistState((prev) => ({
+        ...prev,
+        schedules: prev.schedules.filter((s) => s.id !== scheduleId),
+      }));
+    },
+    [persistState],
+  );
+
+  const upsertGroup = useCallback(
+    (group: Omit<AppLimitGroup, 'id'>, editingId?: string) => {
+      persistState((prev) => {
+        const nextGroups = editingId
+          ? prev.groups.map((g) => (g.id === editingId ? { ...group, id: editingId } : g))
+          : [
+              {
+                ...group,
+                id: `group-${Date.now()}`,
+              },
+              ...prev.groups,
+            ];
+        const nextBudget = computeTotalDailyBudgetMinutes(prev.appRules, nextGroups);
+        const curToday = prev.dailyLogs[todayIso] ?? createEmptyDailyLog(todayIso, nextBudget);
+        return {
+          ...prev,
+          groups: nextGroups,
+          dailyLogs: {
+            ...prev.dailyLogs,
+            [todayIso]: {
+              ...curToday,
+              budgetMinutesSnapshot: nextBudget,
+            },
+          },
+        };
+      });
+    },
+    [persistState, todayIso],
+  );
+
+  const toggleGroup = useCallback(
+    (groupId: string) => {
+      persistState((prev) => {
+        const nextGroups = prev.groups.map((g) =>
+          g.id === groupId ? { ...g, isActive: !g.isActive } : g,
+        );
+        const nextBudget = computeTotalDailyBudgetMinutes(prev.appRules, nextGroups);
+        const curToday = prev.dailyLogs[todayIso] ?? createEmptyDailyLog(todayIso, nextBudget);
+        return {
+          ...prev,
+          groups: nextGroups,
+          dailyLogs: {
+            ...prev.dailyLogs,
+            [todayIso]: {
+              ...curToday,
+              budgetMinutesSnapshot: nextBudget,
+            },
+          },
+        };
+      });
+    },
+    [persistState, todayIso],
+  );
+
+  const deleteGroup = useCallback(
+    (groupId: string) => {
+      persistState((prev) => {
+        const nextGroups = prev.groups.filter((g) => g.id !== groupId);
+        const nextBudget = computeTotalDailyBudgetMinutes(prev.appRules, nextGroups);
+        const curToday = prev.dailyLogs[todayIso] ?? createEmptyDailyLog(todayIso, nextBudget);
+        return {
+          ...prev,
+          groups: nextGroups,
+          dailyLogs: {
+            ...prev.dailyLogs,
+            [todayIso]: {
+              ...curToday,
+              budgetMinutesSnapshot: nextBudget,
+            },
+          },
+        };
+      });
+    },
+    [persistState, todayIso],
+  );
+
+  const startQuickFocus = useCallback(
+    (durationMinutes: number, title: string, strict: boolean, targetPackages: string[] = []) => {
+      const start = Date.now();
+      const session: QuickFocusSession = {
+        active: true,
+        title: title.trim() || 'Sesi Fokus Instan',
+        durationMinutes,
+        startedAtMs: start,
+        endsAtMs: start + durationMinutes * 60_000,
+        strict,
+        targetPackages,
+      };
+      setNowMs(start);
+      setQuickFocus(session);
+      void saveQuickFocusSession(session);
+    },
+    [],
+  );
+
+  const stopQuickFocus = useCallback(() => {
+    setQuickFocus(EMPTY_QUICK_FOCUS);
+    void saveQuickFocusSession(EMPTY_QUICK_FOCUS);
+  }, []);
+
+  const replaceBlockerState = useCallback((nextState: BlockerState) => {
+    setState(nextState);
+    void saveBlockerState(nextState);
+  }, []);
+
+  const resetAllBlockerData = useCallback(() => {
+    const fresh = createDefaultBlockerState();
+    setState(fresh);
+    setQuickFocus(EMPTY_QUICK_FOCUS);
+    void saveBlockerState(fresh);
+    void saveQuickFocusSession(EMPTY_QUICK_FOCUS);
+  }, []);
+
+  const quickFocusRemainingMs = quickFocus.active
+    ? Math.max(0, quickFocus.endsAtMs - nowMs)
+    : 0;
+
+  return {
+    loading,
+    todayIso,
+    state,
+    visibleAppRules,
+    visibleShortFeedPlatforms,
+    todayLog,
+    installedApps,
+    allKnownApps,
+    installedAppsLoaded,
+    refreshingApps,
+    refreshInstalledApps,
+    quickFocus,
+    quickFocusRemainingMs,
+    totalBudgetMinutes,
+    usedTrackedSecondsToday,
+    usedMinutesToday,
+    remainingBudgetMinutes,
+    shortsBlockedToday,
+    savedMinutesToday,
+    streakDays,
+    toggleMasterShield,
+    upsertAppRule,
+    toggleAppRule,
+    deleteAppRule,
+    restoreAppRule,
+    updateShortFeedRule,
+    upsertWebsiteRule,
+    toggleWebsiteRule,
+    deleteWebsiteRule,
+    upsertSchedule,
+    toggleSchedule,
+    deleteSchedule,
+    upsertGroup,
+    toggleGroup,
+    deleteGroup,
+    startQuickFocus,
+    stopQuickFocus,
+    replaceBlockerState,
+    resetAllBlockerData,
+    syncFromNativeRuntime,
+  };
+}

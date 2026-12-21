@@ -1,0 +1,12 @@
+name: Publish Preview Update
+
+on:
+  push:
+    branches: ['main']
+
+jobs:
+  publish_preview_update:
+    name: Publish Preview Update
+    type: update
+    params:
+      channel: preview
