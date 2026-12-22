@@ -15,6 +15,8 @@ export interface DialogButton {
 export interface DialogConfig {
   title: string;
   message: string;
+  messageAlign?: 'center' | 'left';
+  bullets?: string[];
   tone?: DialogTone;
   icon?: keyof typeof Ionicons.glyphMap;
   buttons?: DialogButton[];
@@ -63,7 +65,25 @@ export function AppDialogOverlay({ dialog, onClose }: AppDialogOverlayProps) {
         </View>
 
         <Text style={styles.title}>{dialog.title}</Text>
-        <Text style={styles.message}>{dialog.message}</Text>
+        <Text
+          style={[
+            styles.message,
+            dialog.messageAlign === 'left' && styles.messageLeft,
+          ]}
+        >
+          {dialog.message}
+        </Text>
+
+        {dialog.bullets && dialog.bullets.length > 0 ? (
+          <View style={styles.bulletList}>
+            {dialog.bullets.map((point, idx) => (
+              <View key={`bullet-${idx}`} style={styles.bulletRow}>
+                <Text style={styles.bulletDot}>•</Text>
+                <Text style={styles.bulletText}>{point}</Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
 
         <View style={styles.buttonRow}>
           {buttons.map((btn, idx) => {
@@ -169,6 +189,33 @@ const createStyles = (colors: ThemeColors) =>
       color: colors.textMuted,
       textAlign: 'center',
       marginTop: 6,
+    },
+    messageLeft: {
+      width: '100%',
+      textAlign: 'left',
+    },
+    bulletList: {
+      width: '100%',
+      gap: 7,
+      marginTop: 10,
+    },
+    bulletRow: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      gap: 7,
+    },
+    bulletDot: {
+      fontSize: 13,
+      lineHeight: 19,
+      fontWeight: '700',
+      color: colors.primary,
+    },
+    bulletText: {
+      flex: 1,
+      fontSize: 12.5,
+      lineHeight: 19,
+      color: colors.textMuted,
+      textAlign: 'left',
     },
     buttonRow: {
       flexDirection: 'row',

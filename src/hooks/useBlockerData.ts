@@ -45,8 +45,11 @@ import {
   calculateFocusStreak,
   computeTotalDailyBudgetMinutes,
   computeTrackedUsageSeconds,
+  countAppBlocksForLog,
+  countShortBlocksForLog,
+  countWebsiteBlocksForLog,
   createEmptyDailyLog,
-  estimateSavedMinutesForLog,
+  getIsoDateFromTimestamp,
   getTodayIsoDate,
   sumRecordValues,
 } from '../utils/timeFormat';
@@ -80,6 +83,7 @@ export function useBlockerData({
   installedAppsLoadedRef.current = installedAppsLoaded;
   const resolvedMetaAttemptedRef = useRef<Set<string>>(new Set());
   const installedPkgSetRef = useRef<Set<string>>(new Set());
+  const lastNativeSnapshotRef = useRef<string>('');
 
   const todayIso = getTodayIsoDate();
   const nativeAvailable = Platform.OS === 'android' && isBlockerEngineNativeAvailable();
@@ -167,7 +171,8 @@ export function useBlockerData({
     if (!nativeAvailable) return;
     try {
       const raw = await getNativeTodayRuntimeSnapshot();
-      if (!raw) return;
+      if (!raw || raw === lastNativeSnapshotRef.current) return;
+      lastNativeSnapshotRef.current = raw;
       const parsed = JSON.parse(raw) as {
         date?: string;
         usageSeconds?: Record<string, number>;
@@ -178,6 +183,7 @@ export function useBlockerData({
         shortSeconds?: Record<string, number>;
         websiteBlocked?: Record<string, number>;
         featureBlocked?: Record<string, number>;
+        appBlocked?: Record<string, number>;
         interventions?: number;
       };
       const dateKey = parsed.date || getTodayIsoDate();
@@ -254,6 +260,10 @@ export function useBlockerData({
             ...(existing.featureBlockedById ?? {}),
             ...(parsed.featureBlocked ?? {}),
           },
+          appBlockedByPkg: {
+            ...(existing.appBlockedByPkg ?? {}),
+            ...(parsed.appBlocked ?? {}),
+          },
           interventionsCount: Math.max(
             existing.interventionsCount,
             typeof parsed.interventions === 'number' ? parsed.interventions : 0,
@@ -306,6 +316,8 @@ export function useBlockerData({
     state.pausedUntilMs && state.pausedUntilMs > nowMs
       ? state.pausedUntilMs - nowMs
       : 0;
+  const pauseDurationMinutes =
+    pauseRemainingMs > 0 ? (state.pausedDurationMinutes ?? 0) : 0;
   const isShieldPaused = !state.masterEnabled || pauseRemainingMs > 0;
 
   // Live ticker for active Quick Focus or Timed Mode Pause countdown
@@ -317,11 +329,35 @@ export function useBlockerData({
       setNowMs(current);
 
       if (stateRef.current.pausedUntilMs && stateRef.current.pausedUntilMs > 0 && current >= stateRef.current.pausedUntilMs) {
-        persistState((prev) => ({
-          ...prev,
-          masterEnabled: true,
-          pausedUntilMs: 0,
-        }));
+        persistState((prev) => {
+          const until = prev.pausedUntilMs ?? current;
+          const started = prev.pausedStartedAtMs ?? 0;
+          const elapsedMin =
+            started > 0
+              ? Math.max(1, Math.round((until - started) / 60_000))
+              : (prev.pausedDurationMinutes ?? 0);
+          const dateKey = getIsoDateFromTimestamp(started > 0 ? started : until);
+          const budget = computeTotalDailyBudgetMinutes(prev.appRules, prev.groups);
+          const curLog = prev.dailyLogs[dateKey] ?? createEmptyDailyLog(dateKey, budget);
+
+          return {
+            ...prev,
+            masterEnabled: true,
+            pausedUntilMs: 0,
+            pausedDurationMinutes: 0,
+            pausedStartedAtMs: 0,
+            dailyLogs:
+              elapsedMin > 0
+                ? {
+                    ...prev.dailyLogs,
+                    [dateKey]: {
+                      ...curLog,
+                      pauseMinutes: (curLog.pauseMinutes ?? 0) + elapsedMin,
+                    },
+                  }
+                : prev.dailyLogs,
+          };
+        });
       }
 
       if (quickFocus.active && current >= quickFocus.endsAtMs) {
@@ -420,9 +456,31 @@ export function useBlockerData({
     }, []);
   }, [nativeAvailable, installedAppsLoaded, installedAppMap, state.appRules]);
 
+  const visibleGroups: AppLimitGroup[] = useMemo(() => {
+    const filterByInstalled = nativeAvailable && installedAppsLoaded;
+    const tiktokMeta = SHORT_FEED_PLATFORMS.find((p) => p.id === 'tiktok');
+
+    return state.groups.map((grp) => {
+      let nextPkgs = grp.packageNames;
+      if (filterByInstalled && tiktokMeta) {
+        const defaultTtPkg = 'com.ss.android.ugc.trill';
+        if (nextPkgs.includes(defaultTtPkg) && !installedAppMap.has(defaultTtPkg)) {
+          const altTtPkg = tiktokMeta.packages.find((p) => installedAppMap.has(p));
+          if (altTtPkg) {
+            nextPkgs = nextPkgs.map((p) => (p === defaultTtPkg ? altTtPkg : p));
+          }
+        }
+        if (grp.id === 'group-social') {
+          nextPkgs = nextPkgs.filter((p) => installedAppMap.has(p));
+        }
+      }
+      return nextPkgs === grp.packageNames ? grp : { ...grp, packageNames: nextPkgs };
+    });
+  }, [nativeAvailable, installedAppsLoaded, installedAppMap, state.groups]);
+
   const totalBudgetMinutes = useMemo(
-    () => computeTotalDailyBudgetMinutes(visibleAppRules, state.groups),
-    [visibleAppRules, state.groups],
+    () => computeTotalDailyBudgetMinutes(visibleAppRules, visibleGroups),
+    [visibleAppRules, visibleGroups],
   );
 
   const todayLog = useMemo(
@@ -431,17 +489,15 @@ export function useBlockerData({
   );
 
   const usedTrackedSecondsToday = useMemo(
-    () => computeTrackedUsageSeconds(todayLog, visibleAppRules, state.groups),
-    [todayLog, visibleAppRules, state.groups],
+    () => computeTrackedUsageSeconds(todayLog, visibleAppRules, visibleGroups),
+    [todayLog, visibleAppRules, visibleGroups],
   );
 
   const usedMinutesToday = Math.floor(usedTrackedSecondsToday / 60);
   const remainingBudgetMinutes = Math.max(0, totalBudgetMinutes - usedMinutesToday);
-  const shortsBlockedToday = useMemo(
-    () => sumRecordValues(todayLog.shortBlockedByPlatform),
-    [todayLog.shortBlockedByPlatform],
-  );
-  const savedMinutesToday = useMemo(() => estimateSavedMinutesForLog(todayLog), [todayLog]);
+  const shortsBlockedToday = useMemo(() => countShortBlocksForLog(todayLog), [todayLog]);
+  const websitesBlockedToday = useMemo(() => countWebsiteBlocksForLog(todayLog), [todayLog]);
+  const appsBlockedToday = useMemo(() => countAppBlocksForLog(todayLog), [todayLog]);
 
   const streakDays = useMemo(
     () => calculateFocusStreak(state.dailyLogs, todayIso, totalBudgetMinutes),
@@ -476,7 +532,7 @@ export function useBlockerData({
       quickFocusStrict: quickFocus.strict,
       quickFocusPackages: quickFocus.targetPackages,
       appRules: visibleAppRules,
-      groups: state.groups,
+      groups: visibleGroups,
       shortFeedRules: state.shortFeedRules,
       instagramFeatures: state.instagramFeatures,
       facebookFeatures: state.facebookFeatures,
@@ -494,6 +550,7 @@ export function useBlockerData({
     nativeAvailable,
     state,
     visibleAppRules,
+    visibleGroups,
     visibleShortFeedPlatforms,
     quickFocus,
     activeTheme,
@@ -507,42 +564,120 @@ export function useBlockerData({
     streakDays,
   ]);
 
+  const finalizeAndResumeState = (prev: BlockerState, now: number): BlockerState => {
+    const started = prev.pausedStartedAtMs ?? 0;
+    const endTs =
+      prev.pausedUntilMs && prev.pausedUntilMs > 0
+        ? Math.min(now, prev.pausedUntilMs)
+        : now;
+    const elapsedMin =
+      started > 0 ? Math.max(1, Math.round((endTs - started) / 60_000)) : 0;
+
+    if (elapsedMin <= 0) {
+      return {
+        ...prev,
+        masterEnabled: true,
+        pausedUntilMs: 0,
+        pausedDurationMinutes: 0,
+        pausedStartedAtMs: 0,
+      };
+    }
+
+    const dateKey = getIsoDateFromTimestamp(started);
+    const budget = computeTotalDailyBudgetMinutes(prev.appRules, prev.groups);
+    const curLog = prev.dailyLogs[dateKey] ?? createEmptyDailyLog(dateKey, budget);
+    return {
+      ...prev,
+      masterEnabled: true,
+      pausedUntilMs: 0,
+      pausedDurationMinutes: 0,
+      pausedStartedAtMs: 0,
+      dailyLogs: {
+        ...prev.dailyLogs,
+        [dateKey]: {
+          ...curLog,
+          pauseMinutes: (curLog.pauseMinutes ?? 0) + elapsedMin,
+        },
+      },
+    };
+  };
+
   // Actions
   const toggleMasterShield = useCallback(() => {
-    persistState((prev) => ({
-      ...prev,
-      masterEnabled: !prev.masterEnabled,
-      pausedUntilMs: 0,
-    }));
+    const now = Date.now();
+    setNowMs(now);
+    persistState((prev) => {
+      const currentlyPaused =
+        !prev.masterEnabled || Boolean(prev.pausedUntilMs && prev.pausedUntilMs > now);
+      if (currentlyPaused) {
+        return finalizeAndResumeState(prev, now);
+      }
+      const dateKey = getIsoDateFromTimestamp(now);
+      const budget = computeTotalDailyBudgetMinutes(prev.appRules, prev.groups);
+      const curLog = prev.dailyLogs[dateKey] ?? createEmptyDailyLog(dateKey, budget);
+      return {
+        ...prev,
+        masterEnabled: false,
+        pausedUntilMs: 0,
+        pausedDurationMinutes: 0,
+        pausedStartedAtMs: now,
+        dailyLogs: {
+          ...prev.dailyLogs,
+          [dateKey]: {
+            ...curLog,
+            pauseCount: (curLog.pauseCount ?? 0) + 1,
+          },
+        },
+      };
+    });
   }, [persistState]);
 
   const pauseShield = useCallback(
     (durationMinutes: number | null) => {
       const now = Date.now();
       setNowMs(now);
-      if (durationMinutes === null) {
-        persistState((prev) => ({
-          ...prev,
-          masterEnabled: false,
-          pausedUntilMs: 0,
-        }));
-      } else {
-        persistState((prev) => ({
+      const dateKey = getIsoDateFromTimestamp(now);
+
+      persistState((prev) => {
+        const budget = computeTotalDailyBudgetMinutes(prev.appRules, prev.groups);
+        const curLog = prev.dailyLogs[dateKey] ?? createEmptyDailyLog(dateKey, budget);
+        const nextDailyLogs = {
+          ...prev.dailyLogs,
+          [dateKey]: {
+            ...curLog,
+            pauseCount: (curLog.pauseCount ?? 0) + 1,
+          },
+        };
+
+        if (durationMinutes === null) {
+          return {
+            ...prev,
+            masterEnabled: false,
+            pausedUntilMs: 0,
+            pausedDurationMinutes: 0,
+            pausedStartedAtMs: now,
+            dailyLogs: nextDailyLogs,
+          };
+        }
+
+        const safeMinutes = Math.max(1, durationMinutes);
+        return {
           ...prev,
           masterEnabled: true,
-          pausedUntilMs: now + Math.max(1, durationMinutes) * 60_000,
-        }));
-      }
+          pausedUntilMs: now + safeMinutes * 60_000,
+          pausedDurationMinutes: safeMinutes,
+          pausedStartedAtMs: now,
+          dailyLogs: nextDailyLogs,
+        };
+      });
     },
     [persistState],
   );
 
   const resumeShield = useCallback(() => {
-    persistState((prev) => ({
-      ...prev,
-      masterEnabled: true,
-      pausedUntilMs: 0,
-    }));
+    const now = Date.now();
+    setNowMs(now);
+    persistState((prev) => finalizeAndResumeState(prev, now));
   }, [persistState]);
 
   const upsertAppRule = useCallback(
@@ -1070,6 +1205,7 @@ export function useBlockerData({
     todayIso,
     state,
     visibleAppRules,
+    visibleGroups,
     visibleShortFeedPlatforms,
     todayLog,
     installedApps,
@@ -1081,12 +1217,14 @@ export function useBlockerData({
     quickFocusRemainingMs,
     isShieldPaused,
     pauseRemainingMs,
+    pauseDurationMinutes,
     totalBudgetMinutes,
     usedTrackedSecondsToday,
     usedMinutesToday,
     remainingBudgetMinutes,
+    appsBlockedToday,
+    websitesBlockedToday,
     shortsBlockedToday,
-    savedMinutesToday,
     streakDays,
     toggleMasterShield,
     pauseShield,

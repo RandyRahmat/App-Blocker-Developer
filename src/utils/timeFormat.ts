@@ -30,12 +30,16 @@ const MONTH_SHORT_ID = [
   'Des',
 ];
 
-export function getTodayIsoDate(): string {
-  const now = new Date();
+export function getIsoDateFromTimestamp(ts: number): string {
+  const now = new Date(ts);
   const y = now.getFullYear();
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+export function getTodayIsoDate(): string {
+  return getIsoDateFromTimestamp(Date.now());
 }
 
 export function getOffsetIsoDate(offsetDays: number, baseIso?: string): string {
@@ -132,9 +136,13 @@ export function createEmptyDailyLog(date: string, budgetMinutesSnapshot = 0): Da
     shortBlockedByPlatform: {},
     shortSecondsByPlatform: {},
     websiteBlockedByPattern: {},
+    featureBlockedById: {},
+    appBlockedByPkg: {},
     interventionsCount: 0,
     focusSessionsCompleted: 0,
     focusSessionMinutes: 0,
+    pauseCount: 0,
+    pauseMinutes: 0,
     budgetMinutesSnapshot,
   };
 }
@@ -199,6 +207,45 @@ export function computeTotalDailyBudgetMinutes(
   }
 
   return groupTotal + ungroupedTotal;
+}
+
+export function countShortBlocksForLog(log: DailyFocusLog | undefined): number {
+  if (!log) return 0;
+  let total = sumRecordValues(log.shortBlockedByPlatform);
+  if (log.featureBlockedById) {
+    for (const [featureId, count] of Object.entries(log.featureBlockedById)) {
+      if (featureId !== 'adult_content' && typeof count === 'number' && Number.isFinite(count) && count > 0) {
+        total += count;
+      }
+    }
+  }
+  return total;
+}
+
+export function countWebsiteBlocksForLog(log: DailyFocusLog | undefined): number {
+  if (!log) return 0;
+  return (
+    sumRecordValues(log.websiteBlockedByPattern) +
+    (log.featureBlockedById?.adult_content ?? 0)
+  );
+}
+
+export function countAppBlocksForLog(log: DailyFocusLog | undefined): number {
+  if (!log) return 0;
+  if (log.appBlockedByPkg && Object.keys(log.appBlockedByPkg).length > 0) {
+    return sumRecordValues(log.appBlockedByPkg);
+  }
+  // Fallback for historical logs recorded prior to explicit appBlockedByPkg tracking
+  const shortAndWeb = countShortBlocksForLog(log) + countWebsiteBlocksForLog(log);
+  return Math.max(0, (log.interventionsCount ?? 0) - shortAndWeb);
+}
+
+export function countTotalBlocksForLog(log: DailyFocusLog | undefined): number {
+  return (
+    countAppBlocksForLog(log) +
+    countWebsiteBlocksForLog(log) +
+    countShortBlocksForLog(log)
+  );
 }
 
 /**
@@ -295,4 +342,30 @@ export function isScheduleActiveNow(
     (schedule.daysOfWeek.includes(dayIndex) && nowMin >= schedule.startMinuteOfDay) ||
     (schedule.daysOfWeek.includes(prevDayIndex) && nowMin < schedule.endMinuteOfDay)
   );
+}
+
+export interface ActiveScheduleProgress {
+  remainingMinutes: number;
+  totalMinutes: number;
+}
+
+export function getActiveScheduleProgress(
+  schedule: Pick<FocusSchedule, 'isActive' | 'daysOfWeek' | 'startMinuteOfDay' | 'endMinuteOfDay'>,
+  now: Date = new Date(),
+): ActiveScheduleProgress | null {
+  if (!isScheduleActiveNow(schedule, now)) return null;
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  const start = schedule.startMinuteOfDay;
+  const end = schedule.endMinuteOfDay;
+
+  if (start <= end) {
+    const total = Math.max(1, end - start);
+    const remaining = Math.max(1, end - nowMin);
+    return { remainingMinutes: remaining, totalMinutes: total };
+  }
+
+  // Overnight schedule window
+  const total = Math.max(1, 1440 - start + end);
+  const remaining = nowMin >= start ? 1440 - nowMin + end : end - nowMin;
+  return { remainingMinutes: Math.max(1, remaining), totalMinutes: total };
 }

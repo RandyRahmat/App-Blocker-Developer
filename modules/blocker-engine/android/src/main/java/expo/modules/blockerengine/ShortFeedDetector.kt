@@ -15,6 +15,7 @@ object ShortFeedDetector {
   const val PLATFORM_DOUYIN = "douyin"
   const val PLATFORM_FACEBOOK_REELS = "facebook_reels"
   const val PLATFORM_X_REELS = "x_reels"
+  const val PLATFORM_SHOPEE_VIDEO = "shopee_video"
 
   const val FEATURE_INSTAGRAM_EXPLORE = "instagram_explore"
   const val FEATURE_INSTAGRAM_STORIES = "instagram_stories"
@@ -53,6 +54,18 @@ object ShortFeedDetector {
   private val X_PACKAGES = setOf(
     "com.twitter.android",
     "com.twitter.android.lite"
+  )
+
+  private val SHOPEE_PACKAGES = setOf(
+    "com.shopee.id",
+    "com.shopee.app",
+    "com.shopee.my",
+    "com.shopee.ph",
+    "com.shopee.sg",
+    "com.shopee.th",
+    "com.shopee.vn",
+    "com.shopee.br",
+    "com.shopee.tw"
   )
 
   // Strictly full-screen Reels Viewer containers only (never inline feed clips_* or Stories reel_viewer_*).
@@ -102,6 +115,15 @@ object ShortFeedDetector {
     "explore_video"
   )
 
+  private val SHOPEE_VIDEO_VIEWER_IDS = listOf(
+    "shopee_video",
+    "short_video",
+    "sv_player",
+    "sv_container",
+    "video_feed_pager",
+    "video_pager"
+  )
+
   fun resolveTargetPlatformForPackage(packageName: String): String? {
     return when {
       packageName in INSTAGRAM_PACKAGES -> PLATFORM_INSTAGRAM_REELS
@@ -110,6 +132,7 @@ object ShortFeedDetector {
       packageName in DOUYIN_PACKAGES -> PLATFORM_DOUYIN
       packageName in FACEBOOK_PACKAGES -> PLATFORM_FACEBOOK_REELS
       packageName in X_PACKAGES -> PLATFORM_X_REELS
+      packageName in SHOPEE_PACKAGES -> PLATFORM_SHOPEE_VIDEO
       else -> null
     }
   }
@@ -139,6 +162,7 @@ object ShortFeedDetector {
         packageName in YOUTUBE_PACKAGES -> detectYouTubeShorts(target)
         packageName in FACEBOOK_PACKAGES -> detectFacebookReels(target)
         packageName in X_PACKAGES -> detectXReels(target)
+        packageName in SHOPEE_PACKAGES -> detectShopeeVideo(target)
         else -> false
       }
       if (hit) {
@@ -168,6 +192,7 @@ object ShortFeedDetector {
       packageName in YOUTUBE_PACKAGES -> listOf("pivot_bar_home", "home_tab")
       packageName in FACEBOOK_PACKAGES -> listOf("feed_tab", "home_tab")
       packageName in X_PACKAGES -> listOf("home_tab", "channels")
+      packageName in SHOPEE_PACKAGES -> listOf("home_tab", "tab_home", "beranda")
       else -> emptyList()
     }
     val targetDescs = setOf("home", "beranda", "feed", "home tab", "tab home", "tab beranda")
@@ -192,9 +217,11 @@ object ShortFeedDetector {
       }
 
       val desc = node.contentDescription?.toString()?.trim()?.lowercase() ?: ""
+      val text = node.text?.toString()?.trim()?.lowercase() ?: ""
+      val label = desc.ifEmpty { text }
       if (
-        desc.isNotEmpty() &&
-        (desc in targetDescs || desc.startsWith("home,") || desc.startsWith("beranda,"))
+        label.isNotEmpty() &&
+        (label in targetDescs || label.startsWith("home,") || label.startsWith("beranda,"))
       ) {
         node.getBoundsInScreen(nodeRect)
         if (nodeRect.top >= bottomBarStartY) {
@@ -793,6 +820,158 @@ object ShortFeedDetector {
     if (hasSafeSurfaceGuard) return false
     if (hasImmersiveViewerId) return true
     return hasFullScreenVerticalPager && hasVideoControl && hasLikeCue && hasRepostCue
+  }
+
+  private fun isBottomTabWrapperActive(node: AccessibilityNodeInfo, screenWidth: Int): Boolean {
+    if (isTabNodeActive(node)) return true
+    val rect = Rect()
+    var cur = try {
+      node.parent
+    } catch (_: Exception) {
+      null
+    }
+    var steps = 0
+    while (cur != null && steps < 2) {
+      cur.getBoundsInScreen(rect)
+      if (rect.width() in 1..(screenWidth * 0.35f).toInt() && isNodeSelfSelected(cur)) {
+        return true
+      }
+      cur = try {
+        cur.parent
+      } catch (_: Exception) {
+        null
+      }
+      steps++
+    }
+    return false
+  }
+
+  /**
+   * Detects Shopee "Live & Video" / "Video" continuous swipe vertical feed while preserving
+   * Beranda, Search, Product Detail, Cart, Checkout, Seller Chat, ShopeePay, and Profile.
+   */
+  private fun detectShopeeVideo(root: AccessibilityNodeInfo): Boolean {
+    val rootRect = Rect()
+    root.getBoundsInScreen(rootRect)
+    val screenWidth = rootRect.width().coerceAtLeast(1)
+    val screenHeight = rootRect.height().coerceAtLeast(1)
+    val topHeaderCutoffY = rootRect.top + (screenHeight * 0.22f).toInt()
+    val bottomBarStartY = rootRect.top + (screenHeight * 0.78f).toInt()
+    val fullScreenMinH = (screenHeight * 0.65f).toInt()
+    val nodeRect = Rect()
+
+    val safeBottomTabs = setOf(
+      "beranda", "home", "mall", "shopee mall", "notifikasi", "notifications",
+      "saya", "me", "trending", "shopeevip"
+    )
+    val videoBottomTabLabels = setOf(
+      "live & video", "live&video", "video", "shopee video"
+    )
+    val safePageHeaders = setOf(
+      "keranjang saya", "checkout", "buat pesanan", "pesanan saya",
+      "pengiriman", "metode pembayaran", "shopeepay", "chat", "pencarian"
+    )
+
+    val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+    queue.addLast(root to 0)
+    var visited = 0
+    val maxNodes = 1100
+    val maxDepth = 24
+
+    var hasSafeSurfaceGuard = false
+    var hasSelectedVideoTab = false
+    var hasViewerId = false
+    var hasTopFeedSubTab = false
+    var hasFullScreenVerticalPager = false
+    var cueCount = 0
+
+    while (queue.isNotEmpty() && visited < maxNodes) {
+      val (node, depth) = queue.removeFirst()
+      visited++
+
+      if (depth > 0 && !node.isVisibleToUser) continue
+
+      val resId = node.viewIdResourceName?.lowercase() ?: ""
+      if (resId.isNotEmpty()) {
+        if (SHOPEE_VIDEO_VIEWER_IDS.any { resId.contains(it) }) {
+          hasViewerId = true
+        }
+        if (
+          (resId.contains("tab_video") || resId.contains("video_tab") || resId.contains("live_video_tab")) &&
+          isBottomTabWrapperActive(node, screenWidth)
+        ) {
+          hasSelectedVideoTab = true
+        }
+      }
+
+      val desc = node.contentDescription?.toString()?.trim()?.lowercase() ?: ""
+      val text = node.text?.toString()?.trim()?.lowercase() ?: ""
+      val label = desc.ifEmpty { text }
+
+      if (label.isNotEmpty()) {
+        val baseLabel = label.substringBefore(",").trim()
+        node.getBoundsInScreen(nodeRect)
+
+        if (nodeRect.top >= bottomBarStartY) {
+          if (baseLabel in videoBottomTabLabels && isBottomTabWrapperActive(node, screenWidth)) {
+            hasSelectedVideoTab = true
+          } else if (baseLabel in safeBottomTabs && isBottomTabWrapperActive(node, screenWidth)) {
+            hasSafeSurfaceGuard = true
+          }
+        } else if (nodeRect.top in rootRect.top until topHeaderCutoffY) {
+          if (baseLabel in safePageHeaders) {
+            hasSafeSurfaceGuard = true
+          }
+          if (baseLabel == "untuk anda" || baseLabel == "for you" || baseLabel == "mengikuti" || baseLabel == "shopee video") {
+            hasTopFeedSubTab = true
+          }
+        }
+
+        if (
+          baseLabel == "suka" ||
+          baseLabel == "like" ||
+          baseLabel == "komentar" ||
+          baseLabel == "bagikan" ||
+          baseLabel == "share" ||
+          baseLabel == "ikuti" ||
+          baseLabel == "follow"
+        ) {
+          cueCount++
+        }
+      }
+
+      if (node.isScrollable) {
+        val cls = node.className?.toString()?.lowercase() ?: ""
+        if (cls.contains("viewpager") || cls.contains("recyclerview")) {
+          node.getBoundsInScreen(nodeRect)
+          if (nodeRect.height() >= fullScreenMinH) {
+            hasFullScreenVerticalPager = true
+          }
+        }
+      }
+
+      if (hasSelectedVideoTab) {
+        return true
+      }
+
+      if (depth < maxDepth) {
+        val count = node.childCount
+        for (i in 0 until count) {
+          val child = try {
+            node.getChild(i)
+          } catch (_: Exception) {
+            null
+          }
+          if (child != null) {
+            queue.addLast(child to (depth + 1))
+          }
+        }
+      }
+    }
+
+    if (hasSafeSurfaceGuard) return false
+    if (hasViewerId) return true
+    return hasTopFeedSubTab && hasFullScreenVerticalPager && cueCount >= 2
   }
 
   fun isInstagramPackage(packageName: String): Boolean = packageName in INSTAGRAM_PACKAGES

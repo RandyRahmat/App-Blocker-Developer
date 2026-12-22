@@ -159,6 +159,20 @@ object FocusNotificationHelper {
     )
   }
 
+  fun showPauseExpiredAlert(
+    context: Context,
+    accentColor: String?
+  ) {
+    postAlertNotification(
+      context = context,
+      notifId = 43900,
+      title = "Pause Selesai",
+      body = "Perisai Fokus kini aktif kembali menjaga aplikasi, Short Feeds, dan websitemu.",
+      accentColor = accentColor,
+      category = NotificationCompat.CATEGORY_STATUS
+    )
+  }
+
   fun ensureChannel(context: Context) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
     val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager

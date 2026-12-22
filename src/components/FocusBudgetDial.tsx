@@ -9,79 +9,188 @@ import { QuickFocusSession } from '../types/blocker';
 import {
   formatCountdownMs,
   formatDurationMinutes,
+  formatMinuteOfDay,
 } from '../utils/timeFormat';
+
+export interface ActiveScheduleHeroInfo {
+  title: string;
+  endMinuteOfDay: number;
+  remainingMinutes: number;
+  totalMinutes: number;
+}
+
+export interface TierSecondsBreakdown {
+  productiveSeconds: number;
+  neutralSeconds: number;
+  distractingSeconds: number;
+}
 
 interface FocusBudgetDialProps {
   masterEnabled: boolean;
   isShieldPaused?: boolean;
   pauseRemainingMs?: number;
-  totalBudgetMinutes: number;
-  usedMinutesToday: number;
-  remainingBudgetMinutes: number;
+  pauseDurationMinutes?: number;
+  needsPermissionSetup?: boolean;
+  tierBreakdown: TierSecondsBreakdown;
+  activeSchedule: ActiveScheduleHeroInfo | null;
+  appsBlockedToday: number;
+  websitesBlockedToday: number;
   shortsBlockedToday: number;
-  savedMinutesToday: number;
   streakDays: number;
   strictnessLevel: StrictnessLevel;
   quickFocus: QuickFocusSession;
   quickFocusRemainingMs: number;
   onToggleMaster: () => void;
+  onOpenPermissions?: () => void;
+  onPressAppsMetric: () => void;
+  onPressWebsitesMetric: () => void;
   onPressShortsMetric: () => void;
   onPressSavedMetric: () => void;
   onPressQuickFocus: () => void;
+  onPressActiveSchedule: () => void;
 }
 
 export function FocusBudgetDial({
   masterEnabled,
   isShieldPaused: isShieldPausedProp,
   pauseRemainingMs = 0,
-  totalBudgetMinutes,
-  usedMinutesToday,
-  remainingBudgetMinutes,
+  pauseDurationMinutes = 0,
+  needsPermissionSetup = false,
+  tierBreakdown,
+  activeSchedule,
+  appsBlockedToday,
+  websitesBlockedToday,
   shortsBlockedToday,
-  savedMinutesToday,
   streakDays,
   strictnessLevel,
   quickFocus,
   quickFocusRemainingMs,
   onToggleMaster,
+  onOpenPermissions,
+  onPressAppsMetric,
+  onPressWebsitesMetric,
   onPressShortsMetric,
   onPressSavedMetric,
   onPressQuickFocus,
+  onPressActiveSchedule,
 }: FocusBudgetDialProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
 
   const isPaused = isShieldPausedProp ?? (!masterEnabled || pauseRemainingMs > 0);
-  const effectiveActive = !isPaused;
+  const isWaitingPerms = !isPaused && needsPermissionSetup;
+  const isQuickFocusLive = !isPaused && quickFocus.active && quickFocusRemainingMs > 0;
+  const isScheduleLive = !isPaused && !isQuickFocusLive && activeSchedule !== null;
+  const effectiveActive = !isPaused && !isWaitingPerms;
 
-  const size = 188;
-  const strokeWidth = 16;
+  const size = 166;
+  const strokeWidth = 13;
   const center = size / 2;
-  const radius = (size - strokeWidth - 8) / 2;
+  const radius = (size - strokeWidth - 6) / 2;
   const circumference = 2 * Math.PI * radius;
 
-  const usageRatio =
-    totalBudgetMinutes > 0 ? Math.min(1, usedMinutesToday / totalBudgetMinutes) : 0;
-  const remainingRatio = totalBudgetMinutes > 0 ? Math.max(0, 1 - usageRatio) : 1;
+  // Screen time balance metrics (Standby Money-Manager Donut)
+  const totalTierSec =
+    tierBreakdown.productiveSeconds +
+    tierBreakdown.neutralSeconds +
+    tierBreakdown.distractingSeconds;
+  const totalScreenMinutes = Math.floor(totalTierSec / 60);
+  const productiveMinutes = Math.floor(tierBreakdown.productiveSeconds / 60);
+  const neutralMinutes = Math.floor(tierBreakdown.neutralSeconds / 60);
+  const distractingMinutes = Math.floor(tierBreakdown.distractingSeconds / 60);
 
-  const dialColor = isPaused
-    ? pauseRemainingMs > 0
-      ? colors.warning
-      : colors.neutral
-    : quickFocus.active
-      ? colors.primary
-      : usageRatio >= 1
-        ? colors.shield
-        : usageRatio >= 0.8
-          ? colors.warning
-          : colors.primary;
+  const balanceSegments = useMemo(() => {
+    const raw = [
+      { key: 'productive', label: 'Produktif', sec: tierBreakdown.productiveSeconds, min: productiveMinutes, color: colors.safe },
+      { key: 'neutral', label: 'Netral', sec: tierBreakdown.neutralSeconds, min: neutralMinutes, color: colors.neutral },
+      { key: 'distracting', label: 'Mengganggu', sec: tierBreakdown.distractingSeconds, min: distractingMinutes, color: colors.shield },
+    ].filter((s) => s.sec > 0);
 
-  const activeDash = isPaused
-    ? circumference
-    : Math.max(
-        effectiveActive && remainingRatio > 0 ? 4 : 0,
-        remainingRatio * circumference,
+    if (totalTierSec <= 0 || raw.length === 0) return [];
+
+    // Leave crisp visual separation when rendering multiple segments
+    const gapDeg = raw.length > 1 ? 5 : 0;
+    const totalGapDeg = gapDeg * raw.length;
+    const usableDeg = 360 - totalGapDeg;
+
+    let cursorDeg = -90;
+    return raw.map((seg) => {
+      const share = seg.sec / totalTierSec;
+      const sweepDeg = Math.max(4, share * usableDeg);
+      const arcLen = (sweepDeg / 360) * circumference;
+      const rotation = cursorDeg;
+      cursorDeg += sweepDeg + gapDeg;
+      return {
+        ...seg,
+        arcLen,
+        rotation,
+      };
+    });
+  }, [
+    tierBreakdown.productiveSeconds,
+    tierBreakdown.neutralSeconds,
+    tierBreakdown.distractingSeconds,
+    productiveMinutes,
+    neutralMinutes,
+    distractingMinutes,
+    totalTierSec,
+    circumference,
+    colors.safe,
+    colors.neutral,
+    colors.shield,
+  ]);
+
+  // Contextual clockwise countdown ring for Pause / Quick Focus / Active Schedule
+  const contextualRing = useMemo(() => {
+    const buildClockwiseRing = (color: string, ratio: number) => {
+      const clamped = Math.max(0.03, Math.min(1, ratio));
+      return {
+        color,
+        dash: clamped * circumference,
+        // Advance start angle clockwise as time elapses so the arc shrinks clockwise (12 -> 3 -> 6 -> 9 -> 12)
+        rotation: -90 + (1 - clamped) * 360,
+      };
+    };
+
+    if (isPaused) {
+      if (pauseRemainingMs > 0) {
+        const totalMs =
+          pauseDurationMinutes > 0
+            ? pauseDurationMinutes * 60_000
+            : Math.max(60_000, pauseRemainingMs);
+        return buildClockwiseRing(colors.warning, pauseRemainingMs / totalMs);
+      }
+      return {
+        color: colors.neutral,
+        dash: circumference,
+        rotation: -90,
+      };
+    }
+    if (isQuickFocusLive) {
+      const totalMs = Math.max(60_000, quickFocus.durationMinutes * 60_000);
+      return buildClockwiseRing(colors.primary, quickFocusRemainingMs / totalMs);
+    }
+    if (isScheduleLive && activeSchedule) {
+      return buildClockwiseRing(
+        colors.primary,
+        activeSchedule.remainingMinutes / Math.max(1, activeSchedule.totalMinutes),
       );
+    }
+    return null;
+  }, [
+    isPaused,
+    pauseRemainingMs,
+    pauseDurationMinutes,
+    isQuickFocusLive,
+    quickFocus.durationMinutes,
+    quickFocusRemainingMs,
+    isScheduleLive,
+    activeSchedule,
+    circumference,
+    colors.warning,
+    colors.neutral,
+    colors.primary,
+  ]);
 
   const strictLabel =
     strictnessLevel === 'strict'
@@ -106,9 +215,15 @@ export function FocusBudgetDial({
             effectiveActive ? styles.statusPillActive : styles.statusPillPaused,
             pressed && styles.pressed,
           ]}
-          onPress={onToggleMaster}
+          onPress={isWaitingPerms && onOpenPermissions ? onOpenPermissions : onToggleMaster}
           accessibilityRole="button"
-          accessibilityLabel={effectiveActive ? 'Buka Mode Pause perisai fokus' : 'Aktifkan kembali perisai fokus'}
+          accessibilityLabel={
+            isWaitingPerms
+              ? 'Aktifkan izin sistem agar perisai bekerja'
+              : effectiveActive
+                ? 'Buka Pause perisai fokus'
+                : 'Aktifkan kembali perisai fokus'
+          }
         >
           <View
             style={[
@@ -116,7 +231,7 @@ export function FocusBudgetDial({
               {
                 backgroundColor: effectiveActive
                   ? colors.safe
-                  : pauseRemainingMs > 0
+                  : isWaitingPerms || pauseRemainingMs > 0
                     ? colors.warning
                     : colors.neutral,
               },
@@ -128,56 +243,93 @@ export function FocusBudgetDial({
               { color: effectiveActive ? colors.text : colors.warning },
             ]}
           >
-            {effectiveActive
-              ? 'Perisai Aktif'
-              : pauseRemainingMs > 0
-                ? 'Mode Pause Aktif'
-                : 'Perisai Dijeda'}
+            {isWaitingPerms
+              ? 'Perisai Belum Siap'
+              : effectiveActive
+                ? 'Perisai Aktif'
+                : pauseRemainingMs > 0
+                  ? 'Pause Aktif'
+                  : 'Perisai Dijeda'}
           </Text>
           <Ionicons
-            name={effectiveActive ? 'pause-outline' : 'play'}
+            name={
+              isWaitingPerms
+                ? 'alert-circle-outline'
+                : effectiveActive
+                  ? 'pause-outline'
+                  : 'play'
+            }
             size={13}
             color={effectiveActive ? colors.textMuted : colors.warning}
           />
         </Pressable>
 
-        <View style={styles.strictBadge}>
-          <Ionicons name={strictIcon} size={12} color={colors.primary} />
-          <Text style={styles.strictBadgeText}>{strictLabel}</Text>
+        <View style={styles.topRightBadges}>
+          {streakDays > 0 ? (
+            <Pressable
+              style={({ pressed }) => [styles.streakBadge, pressed && styles.pressed]}
+              onPress={onPressSavedMetric}
+              accessibilityRole="button"
+              accessibilityLabel={`Streak ${streakDays} hari`}
+            >
+              <Ionicons name="flame-outline" size={12} color={colors.primary} />
+              <Text style={styles.streakBadgeText}>{streakDays}h</Text>
+            </Pressable>
+          ) : null}
+
+          <View style={styles.strictBadge}>
+            <Ionicons name={strictIcon} size={12} color={colors.primary} />
+            <Text style={styles.strictBadgeText}>{strictLabel}</Text>
+          </View>
         </View>
       </View>
 
       <View style={styles.dialRow}>
         <View style={[styles.dialWrap, { width: size, height: size }]}>
           <Svg width={size} height={size}>
-            <G origin={`${center}, ${center}`} rotation={-90}>
-              <Circle
-                cx={center}
-                cy={center}
-                r={radius}
-                stroke={colors.surfaceElevated}
-                strokeWidth={strokeWidth}
-                fill="none"
-              />
-              {activeDash > 0 ? (
+            <Circle
+              cx={center}
+              cy={center}
+              r={radius}
+              stroke={colors.surfaceElevated}
+              strokeWidth={strokeWidth}
+              fill="none"
+            />
+            {contextualRing ? (
+              <G origin={`${center}, ${center}`} rotation={contextualRing.rotation}>
                 <Circle
                   cx={center}
                   cy={center}
                   r={radius}
-                  stroke={dialColor}
+                  stroke={contextualRing.color}
                   strokeWidth={strokeWidth}
-                  strokeDasharray={`${activeDash} ${circumference}`}
+                  strokeDasharray={`${contextualRing.dash} ${circumference}`}
                   strokeLinecap="round"
                   fill="none"
                 />
-              ) : null}
-            </G>
+              </G>
+            ) : (
+              balanceSegments.map((seg) => (
+                <G key={seg.key} origin={`${center}, ${center}`} rotation={seg.rotation}>
+                  <Circle
+                    cx={center}
+                    cy={center}
+                    r={radius}
+                    stroke={seg.color}
+                    strokeWidth={strokeWidth}
+                    strokeDasharray={`${seg.arcLen} ${circumference}`}
+                    strokeLinecap={balanceSegments.length === 1 ? 'round' : 'butt'}
+                    fill="none"
+                  />
+                </G>
+              ))
+            )}
           </Svg>
 
           <View style={styles.dialCenter}>
             {isPaused ? (
               <>
-                <Text style={[styles.dialCaption, { color: colors.warning }]}>MODE PAUSE</Text>
+                <Text style={[styles.dialCaption, { color: colors.warning }]}>PAUSE</Text>
                 <Text
                   style={[
                     styles.dialPrimaryValue,
@@ -192,9 +344,9 @@ export function FocusBudgetDial({
                   Seluruh blokiran dibuka sementara
                 </Text>
               </>
-            ) : quickFocus.active && quickFocusRemainingMs > 0 ? (
+            ) : isQuickFocusLive ? (
               <>
-                <Text style={styles.dialCaption}>FOKUS INSTAN</Text>
+                <Text style={[styles.dialCaption, { color: colors.primary }]}>FOKUS INSTAN</Text>
                 <Text style={[styles.dialPrimaryValue, { color: colors.primary }]}>
                   {formatCountdownMs(quickFocusRemainingMs)}
                 </Text>
@@ -202,25 +354,36 @@ export function FocusBudgetDial({
                   {quickFocus.title}
                 </Text>
               </>
-            ) : (
+            ) : isScheduleLive && activeSchedule ? (
               <>
-                <Text style={styles.dialCaption}>SISA KUOTA HARI INI</Text>
+                <Text style={[styles.dialCaption, { color: colors.primary }]}>JADWAL AKTIF</Text>
                 <Text
-                  style={[
-                    styles.dialPrimaryValue,
-                    usageRatio >= 1 && { color: colors.shield },
-                  ]}
+                  style={[styles.dialPrimaryValue, { color: colors.primary }]}
                   numberOfLines={1}
                   adjustsFontSizeToFit
                 >
-                  {totalBudgetMinutes > 0
-                    ? formatDurationMinutes(remainingBudgetMinutes)
-                    : 'Bebas'}
+                  {formatDurationMinutes(activeSchedule.remainingMinutes)}
                 </Text>
-                <Text style={styles.dialSubtext}>
-                  {totalBudgetMinutes > 0
-                    ? `Terpakai ${formatDurationMinutes(usedMinutesToday)} / ${formatDurationMinutes(totalBudgetMinutes)}`
-                    : 'Belum ada kuota aktif'}
+                <Text style={styles.dialSubtext} numberOfLines={1}>
+                  {activeSchedule.title} • s/d {formatMinuteOfDay(activeSchedule.endMinuteOfDay)}
+                </Text>
+              </>
+            ) : (
+              <>
+                <Text style={styles.dialCaption}>LAYAR HARI INI</Text>
+                <Text style={styles.dialPrimaryValue} numberOfLines={1} adjustsFontSizeToFit>
+                  {totalTierSec === 0
+                    ? '0 mnt'
+                    : totalScreenMinutes > 0
+                      ? formatDurationMinutes(totalScreenMinutes)
+                      : '< 1 mnt'}
+                </Text>
+                <Text style={styles.dialSubtext} numberOfLines={1}>
+                  {totalTierSec === 0
+                    ? 'Belum ada aktivitas tercatat'
+                    : tierBreakdown.distractingSeconds > 0
+                      ? `${Math.max(1, Math.round(tierBreakdown.distractingSeconds / 60))} mnt mengganggu`
+                      : '100% bebas distraksi'}
                 </Text>
               </>
             )}
@@ -241,7 +404,7 @@ export function FocusBudgetDial({
           </View>
           <Text style={styles.pausedBannerLink}>Aktifkan</Text>
         </Pressable>
-      ) : quickFocus.active && quickFocusRemainingMs > 0 ? (
+      ) : isQuickFocusLive ? (
         <Pressable
           style={({ pressed }) => [styles.activeFocusBanner, pressed && styles.pressed]}
           onPress={onPressQuickFocus}
@@ -249,70 +412,84 @@ export function FocusBudgetDial({
           <View style={styles.activeFocusLeft}>
             <Ionicons name="flame" size={16} color={colors.primary} />
             <Text style={styles.activeFocusText} numberOfLines={1}>
-              {quickFocus.title} sedang berjalan {quickFocus.strict ? '(Terkunci)' : ''}
+              {quickFocus.title} sedang berjalan
             </Text>
           </View>
           <Text style={styles.activeFocusLink}>Kelola</Text>
         </Pressable>
+      ) : isScheduleLive && activeSchedule ? (
+        <Pressable
+          style={({ pressed }) => [styles.activeFocusBanner, pressed && styles.pressed]}
+          onPress={onPressActiveSchedule}
+        >
+          <View style={styles.activeFocusLeft}>
+            <Ionicons name="calendar" size={15} color={colors.primary} />
+            <Text style={styles.activeFocusText} numberOfLines={1}>
+              Jadwal {activeSchedule.title} aktif hingga {formatMinuteOfDay(activeSchedule.endMinuteOfDay)}
+            </Text>
+          </View>
+          <Text style={styles.activeFocusLink}>Atur</Text>
+        </Pressable>
+      ) : balanceSegments.length > 0 ? (
+        <Pressable
+          style={({ pressed }) => [styles.tierLegendRow, pressed && styles.pressed]}
+          onPress={onPressSavedMetric}
+          accessibilityRole="button"
+          accessibilityLabel="Lihat rincian keseimbangan layar di Statistik"
+        >
+          {balanceSegments.map((seg) => (
+            <View key={`leg-${seg.key}`} style={styles.tierLegendItem}>
+              <View style={[styles.tierLegendDot, { backgroundColor: seg.color }]} />
+              <Text style={styles.tierLegendText}>
+                {seg.label} {seg.min > 0 ? `${seg.min}m` : '<1m'}
+              </Text>
+            </View>
+          ))}
+        </Pressable>
       ) : null}
 
-      <View style={styles.metricsRow}>
+      {/* Clean 3-column hairline summary strip: App | Website | Short */}
+      <View style={styles.summaryStrip}>
         <Pressable
-          style={({ pressed }) => [styles.metricBox, pressed && styles.metricBoxPressed]}
+          style={({ pressed }) => [styles.summaryCell, pressed && styles.pressed]}
+          onPress={onPressAppsMetric}
+          accessibilityRole="button"
+          accessibilityLabel="Lihat aturan pembatasan aplikasi"
+        >
+          <Text style={styles.summaryLabel}>App Ditahan</Text>
+          <Text style={[styles.summaryValue, { color: colors.text }]}>
+            {appsBlockedToday}×
+          </Text>
+        </Pressable>
+
+        <View style={styles.summaryDivider} />
+
+        <Pressable
+          style={({ pressed }) => [styles.summaryCell, pressed && styles.pressed]}
+          onPress={onPressWebsitesMetric}
+          accessibilityRole="button"
+          accessibilityLabel="Lihat aturan blokir website"
+        >
+          <Text style={styles.summaryLabel}>Web Ditahan</Text>
+          <Text style={[styles.summaryValue, { color: colors.text }]}>
+            {websitesBlockedToday}×
+          </Text>
+        </Pressable>
+
+        <View style={styles.summaryDivider} />
+
+        <Pressable
+          style={({ pressed }) => [styles.summaryCell, pressed && styles.pressed]}
           onPress={onPressShortsMetric}
           accessibilityRole="button"
           accessibilityLabel="Lihat pengaturan Short-Feed Shield"
         >
-          <View style={[styles.metricIconBadge, { backgroundColor: colors.primaryLight }]}>
-            <Ionicons name="flash-off-outline" size={16} color={colors.primary} />
-          </View>
-          <View style={styles.metricTextCol}>
-            <Text style={styles.metricLabel}>Short Feed Ditahan</Text>
-            <Text style={[styles.metricValue, { color: colors.primary }]}>
-              {shortsBlockedToday}× hari ini
-            </Text>
-          </View>
-        </Pressable>
-
-        <Pressable
-          style={({ pressed }) => [styles.metricBox, pressed && styles.metricBoxPressed]}
-          onPress={onPressSavedMetric}
-          accessibilityRole="button"
-          accessibilityLabel="Lihat statistik waktu terselamatkan"
-        >
-          <View style={[styles.metricIconBadge, { backgroundColor: colors.safeBg }]}>
-            <Ionicons name="hourglass-outline" size={16} color={colors.safe} />
-          </View>
-          <View style={styles.metricTextCol}>
-            <Text style={styles.metricLabel}>Waktu Terselamatkan</Text>
-            <Text style={[styles.metricValue, { color: colors.safe }]}>
-              +{formatDurationMinutes(savedMinutesToday)}
-            </Text>
-          </View>
+          <Text style={styles.summaryLabel}>Short Ditahan</Text>
+          <Text style={[styles.summaryValue, { color: colors.primary }]}>
+            {shortsBlockedToday}×
+          </Text>
         </Pressable>
       </View>
-
-      <Pressable
-        style={({ pressed }) => [styles.streakStrip, pressed && styles.metricBoxPressed]}
-        onPress={onPressSavedMetric}
-      >
-        <View style={styles.streakLeft}>
-          <Ionicons
-            name={streakDays > 0 ? 'sparkles' : 'calendar-clear-outline'}
-            size={14}
-            color={streakDays > 0 ? colors.primary : colors.textMuted}
-          />
-          <Text style={styles.streakLabel}>Disiplin Sesuai Anggaran Waktu</Text>
-        </View>
-        <Text
-          style={[
-            styles.streakValue,
-            { color: streakDays > 0 ? colors.primary : colors.textMuted },
-          ]}
-        >
-          {streakDays > 0 ? `${streakDays} hari berturut` : 'Mulai hari ini'}
-        </Text>
-      </Pressable>
     </View>
   );
 }
@@ -322,10 +499,12 @@ const createStyles = (colors: ThemeColors) =>
     card: {
       backgroundColor: colors.surface,
       borderRadius: 16,
-      padding: 18,
+      paddingHorizontal: 16,
+      paddingTop: 14,
+      paddingBottom: 12,
       borderWidth: 1,
       borderColor: colors.border,
-      gap: 14,
+      gap: 12,
     },
     topRow: {
       flexDirection: 'row',
@@ -358,6 +537,26 @@ const createStyles = (colors: ThemeColors) =>
     statusPillText: {
       fontSize: 12,
       fontWeight: '700',
+    },
+    topRightBadges: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+    },
+    streakBadge: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 3,
+      paddingHorizontal: 8,
+      paddingVertical: 5,
+      borderRadius: 999,
+      backgroundColor: colors.primaryLight,
+    },
+    streakBadgeText: {
+      fontSize: 11,
+      fontWeight: '700',
+      color: colors.primary,
+      fontVariant: ['tabular-nums'],
     },
     strictBadge: {
       flexDirection: 'row',
@@ -397,10 +596,10 @@ const createStyles = (colors: ThemeColors) =>
       textAlign: 'center',
     },
     dialPrimaryValue: {
-      fontSize: 27,
+      fontSize: 24,
       fontWeight: '700',
       color: colors.text,
-      marginTop: 4,
+      marginTop: 3,
       fontVariant: ['tabular-nums'],
       textAlign: 'center',
     },
@@ -473,56 +672,57 @@ const createStyles = (colors: ThemeColors) =>
       padding: 10,
       gap: 8,
     },
-    metricBoxPressed: {
-      opacity: 0.78,
-      borderColor: colors.primary,
-    },
     pressed: {
-      opacity: 0.8,
+      opacity: 0.78,
     },
-    metricIconBadge: {
-      width: 30,
-      height: 30,
-      borderRadius: 15,
+    tierLegendRow: {
+      flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'center',
+      flexWrap: 'wrap',
+      gap: 12,
+      paddingTop: 2,
     },
-    metricTextCol: {
-      flex: 1,
+    tierLegendItem: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 5,
     },
-    metricLabel: {
+    tierLegendDot: {
+      width: 7,
+      height: 7,
+      borderRadius: 4,
+    },
+    tierLegendText: {
       fontSize: 11,
-      color: colors.textMuted,
-    },
-    metricValue: {
-      fontSize: 13,
-      fontWeight: '700',
-      marginTop: 2,
-      fontVariant: ['tabular-nums'],
-    },
-    streakStrip: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      backgroundColor: colors.surfaceElevated,
-      borderRadius: 10,
-      borderWidth: 1,
-      borderColor: colors.border,
-      paddingHorizontal: 12,
-      paddingVertical: 8,
-    },
-    streakLeft: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 6,
-    },
-    streakLabel: {
-      fontSize: 12,
       fontWeight: '600',
       color: colors.textMuted,
+      fontVariant: ['tabular-nums'],
     },
-    streakValue: {
-      fontSize: 12,
+    summaryStrip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingTop: 10,
+      borderTopWidth: 1,
+      borderTopColor: colors.border,
+    },
+    summaryCell: {
+      flex: 1,
+      alignItems: 'center',
+      gap: 2,
+    },
+    summaryDivider: {
+      width: 1,
+      height: 24,
+      backgroundColor: colors.border,
+    },
+    summaryLabel: {
+      fontSize: 11,
+      color: colors.textMuted,
+      fontWeight: '500',
+    },
+    summaryValue: {
+      fontSize: 14.5,
       fontWeight: '700',
       fontVariant: ['tabular-nums'],
     },

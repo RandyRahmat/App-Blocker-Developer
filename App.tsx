@@ -1,7 +1,7 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Notifications from 'expo-notifications';
 import { StatusBar } from 'expo-status-bar';
-import { ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ComponentRef, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
@@ -16,10 +16,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
-import {
-  GestureHandlerRootView,
-  ScrollView as RNGHScrollView,
-} from 'react-native-gesture-handler';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { AppLockScreen } from './src/components/AppLockScreen';
 import { CommitmentGateModal } from './src/components/CommitmentGateModal';
@@ -69,6 +66,7 @@ import {
   saveNotificationSettings,
 } from './src/services/storage';
 import {
+  AppCategoryOverride,
   AppLimitGroup,
   AppLimitRule,
   BlockerNotificationSettings,
@@ -93,8 +91,6 @@ const TABS: { key: TabKey; label: string; icon: keyof typeof Ionicons.glyphMap }
   { key: 'rules', label: 'Aturan', icon: 'options-outline' },
   { key: 'insights', label: 'Statistik', icon: 'bar-chart-outline' },
 ];
-
-const AnimatedPagerScrollView = Animated.createAnimatedComponent(RNGHScrollView);
 
 interface PendingGuardedAction {
   label: string;
@@ -192,6 +188,7 @@ function AppShell() {
     todayIso,
     state,
     visibleAppRules,
+    visibleGroups,
     visibleShortFeedPlatforms,
     todayLog,
     installedApps,
@@ -202,11 +199,13 @@ function AppShell() {
     quickFocusRemainingMs,
     isShieldPaused,
     pauseRemainingMs,
+    pauseDurationMinutes,
     totalBudgetMinutes,
     usedMinutesToday,
     remainingBudgetMinutes,
+    appsBlockedToday,
+    websitesBlockedToday,
     shortsBlockedToday,
-    savedMinutesToday,
     streakDays,
     pauseShield,
     resumeShield,
@@ -273,10 +272,12 @@ function AppShell() {
   const navigateToTab = useCallback(
     (tab: TabKey, animated = true) => {
       const index = TABS.findIndex((t) => t.key === tab);
-      setActiveTab(tab);
       if (index >= 0) {
         pagerScrollRef.current?.scrollTo({ x: index * safePageWidth, animated });
       }
+      startTransition(() => {
+        setActiveTab(tab);
+      });
     },
     [safePageWidth],
   );
@@ -306,23 +307,76 @@ function AppShell() {
     [scrollX, safePageWidth],
   );
 
-  const getPageAnimatedStyle = (index: number) => ({
-    width: safePageWidth,
-    opacity: scrollProgress.interpolate({
-      inputRange: [index - 1, index, index + 1],
-      outputRange: [0.65, 1, 0.65],
-      extrapolate: 'clamp',
-    }),
-    transform: [
-      {
-        scale: scrollProgress.interpolate({
-          inputRange: [index - 1, index, index + 1],
-          outputRange: [0.965, 1, 0.965],
-          extrapolate: 'clamp',
-        }),
-      },
-    ],
-  });
+  const handleOpenPermissions = useCallback(() => setPermissionsVisible(true), []);
+  const handleOpenQuickFocus = useCallback(() => setQuickFocusModalVisible(true), []);
+  const handleOpenAddRule = useCallback(() => {
+    setEditingRule(null);
+    setRuleBuilderVisible(true);
+  }, []);
+  const handleOpenAddWebsite = useCallback(() => {
+    setEditingWebsite(null);
+    setWebsiteModalVisible(true);
+  }, []);
+  const handleOpenAddGroup = useCallback(() => {
+    setEditingGroup(null);
+    setGroupModalVisible(true);
+  }, []);
+  const handleOpenAddSchedule = useCallback(() => {
+    setEditingSchedule(null);
+    setScheduleModalVisible(true);
+  }, []);
+  const handleEditAppRule = useCallback((rule: AppLimitRule) => {
+    setEditingRule(rule);
+    setRuleBuilderVisible(true);
+  }, []);
+  const handleEditGroup = useCallback((grp: AppLimitGroup) => {
+    setEditingGroup(grp);
+    setGroupModalVisible(true);
+  }, []);
+  const handleEditSchedule = useCallback((sched: FocusSchedule) => {
+    setEditingSchedule(sched);
+    setScheduleModalVisible(true);
+  }, []);
+  const handleEditWebsite = useCallback((rule: WebsiteRule) => {
+    setEditingWebsite(rule);
+    setWebsiteModalVisible(true);
+  }, []);
+  const handleChangeShortFeedAllowance = useCallback(
+    (pid: ShortFeedPlatformId, min: number) => {
+      updateShortFeedRule(pid, { allowanceMinutes: min });
+      showToast(`Kuota mikro diubah ke ${min} menit`, 'info');
+    },
+    [updateShortFeedRule, showToast],
+  );
+  const handleNavigateToShortFeeds = useCallback(() => {
+    setRulesSectionTab('shorts');
+    navigateToTab('rules');
+  }, [navigateToTab]);
+  const handleNavigateToWebsites = useCallback(() => {
+    setRulesSectionTab('websites');
+    navigateToTab('rules');
+  }, [navigateToTab]);
+  const handleNavigateToSchedules = useCallback(() => {
+    setRulesSectionTab('schedules');
+    navigateToTab('rules');
+  }, [navigateToTab]);
+  const handleNavigateToAllRules = useCallback(() => {
+    setRulesSectionTab('apps');
+    navigateToTab('rules');
+  }, [navigateToTab]);
+  const handleNavigateToInsights = useCallback(() => {
+    navigateToTab('insights');
+  }, [navigateToTab]);
+  const handleUpdateAppCategory = useCallback(
+    (pkg: string, next: AppCategoryOverride | null) => {
+      setAppCategoryOverride(pkg, next);
+      showToast(
+        next ? 'Kategori aplikasi diperbarui' : 'Kategori dikembalikan ke otomatis',
+        'info',
+      );
+    },
+    [setAppCategoryOverride, showToast],
+  );
 
   // Notification Preview & Sync
   const statusPreviewInfo = useMemo(
@@ -429,7 +483,7 @@ function AppShell() {
   // Handlers with Commitment Guard protection
   const handleToggleMaster = useCallback(() => {
     if (!isShieldPaused) {
-      requestCommitmentAuthorization('Mengaktifkan Mode Pause (jeda semua blokiran)', () => {
+      requestCommitmentAuthorization('Mengaktifkan Pause (jeda semua blokiran)', () => {
         setPauseModalVisible(true);
       });
       return;
@@ -943,8 +997,10 @@ function AppShell() {
             style={[
               styles.engineDot,
               {
-                backgroundColor: !state.masterEnabled
-                  ? colors.neutral
+                backgroundColor: isShieldPaused
+                  ? pauseRemainingMs > 0
+                    ? colors.warning
+                    : colors.neutral
                   : engineHealth.nativeAvailable && !engineHealth.coreReady
                     ? colors.warning
                     : colors.safe,
@@ -1020,12 +1076,11 @@ function AppShell() {
             <ActivityIndicator size="large" color={colors.primary} />
           </View>
         ) : (
-          <AnimatedPagerScrollView
+          <Animated.ScrollView
             ref={pagerScrollRef}
             horizontal
             pagingEnabled
             bounces={false}
-            nestedScrollEnabled
             showsHorizontalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
             scrollEventThrottle={16}
@@ -1042,27 +1097,27 @@ function AppShell() {
             contentContainerStyle={styles.pagerContent}
             style={styles.pagerScroll}
           >
-            <Animated.View style={[styles.pagePane, getPageAnimatedStyle(0)]}>
+            <View style={[styles.pagePane, { width: safePageWidth }]}>
               <FocusDashboardScreen
                 masterEnabled={state.masterEnabled}
                 isShieldPaused={isShieldPaused}
                 pauseRemainingMs={pauseRemainingMs}
+                pauseDurationMinutes={pauseDurationMinutes}
                 nativeAvailable={engineHealth.nativeAvailable}
                 coreReady={engineHealth.coreReady}
                 missingCoreCount={engineHealth.missingCoreCount}
-                totalBudgetMinutes={totalBudgetMinutes}
-                usedMinutesToday={usedMinutesToday}
-                remainingBudgetMinutes={remainingBudgetMinutes}
+                appsBlockedToday={appsBlockedToday}
+                websitesBlockedToday={websitesBlockedToday}
                 shortsBlockedToday={shortsBlockedToday}
-                savedMinutesToday={savedMinutesToday}
                 streakDays={streakDays}
                 strictnessLevel={commitmentSettings.strictnessLevel}
                 quickFocus={quickFocus}
                 quickFocusRemainingMs={quickFocusRemainingMs}
                 appRules={visibleAppRules}
-                groups={state.groups}
+                groups={visibleGroups}
                 schedules={state.schedules}
-                installedApps={installedApps}
+                installedApps={allKnownApps}
+                appCategoryOverrides={state.appCategoryOverrides}
                 shortFeedPlatforms={visibleShortFeedPlatforms}
                 shortFeedRules={state.shortFeedRules}
                 instagramFeatures={state.instagramFeatures}
@@ -1070,62 +1125,36 @@ function AppShell() {
                 tiktokFeatures={state.tiktokFeatures}
                 todayLog={todayLog}
                 scrollToTopSignal={scrollTopSignals.focus}
-                onOpenPermissions={() => setPermissionsVisible(true)}
+                onOpenPermissions={handleOpenPermissions}
                 onToggleMaster={handleToggleMaster}
-                onOpenQuickFocus={() => setQuickFocusModalVisible(true)}
-                onOpenAddRule={() => {
-                  setEditingRule(null);
-                  setRuleBuilderVisible(true);
-                }}
-                onOpenAddWebsite={() => {
-                  setEditingWebsite(null);
-                  setWebsiteModalVisible(true);
-                }}
-                onEditAppRule={(rule) => {
-                  setEditingRule(rule);
-                  setRuleBuilderVisible(true);
-                }}
+                onOpenQuickFocus={handleOpenQuickFocus}
+                onOpenAddRule={handleOpenAddRule}
+                onOpenAddWebsite={handleOpenAddWebsite}
+                onEditAppRule={handleEditAppRule}
                 onToggleAppRule={handleToggleAppRule}
-                onEditGroup={(grp) => {
-                  setEditingGroup(grp);
-                  setGroupModalVisible(true);
-                }}
+                onEditGroup={handleEditGroup}
                 onToggleGroup={handleToggleGroup}
-                onEditSchedule={(sched) => {
-                  setEditingSchedule(sched);
-                  setScheduleModalVisible(true);
-                }}
+                onEditSchedule={handleEditSchedule}
                 onToggleSchedule={handleToggleSchedule}
                 onToggleShortFeed={handleToggleShortFeed}
                 onChangeShortFeedMode={handleChangeShortFeedMode}
-                onChangeShortFeedAllowance={(pid, min) => {
-                  updateShortFeedRule(pid, { allowanceMinutes: min });
-                  showToast(`Kuota mikro diubah ke ${min} menit`, 'info');
-                }}
+                onChangeShortFeedAllowance={handleChangeShortFeedAllowance}
                 onToggleInstagramFeature={handleToggleInstagramFeature}
                 onToggleFacebookFeature={handleToggleFacebookFeature}
                 onToggleTikTokFeature={handleToggleTikTokFeature}
-                onNavigateToShortFeeds={() => {
-                  setRulesSectionTab('shorts');
-                  navigateToTab('rules');
-                }}
-                onNavigateToSchedules={() => {
-                  setRulesSectionTab('schedules');
-                  navigateToTab('rules');
-                }}
-                onNavigateToAllRules={() => {
-                  setRulesSectionTab('apps');
-                  navigateToTab('rules');
-                }}
-                onNavigateToInsights={() => navigateToTab('insights')}
+                onNavigateToShortFeeds={handleNavigateToShortFeeds}
+                onNavigateToWebsites={handleNavigateToWebsites}
+                onNavigateToSchedules={handleNavigateToSchedules}
+                onNavigateToAllRules={handleNavigateToAllRules}
+                onNavigateToInsights={handleNavigateToInsights}
               />
-            </Animated.View>
+            </View>
 
-            <Animated.View style={[styles.pagePane, getPageAnimatedStyle(1)]}>
+            <View style={[styles.pagePane, { width: safePageWidth }]}>
               <RulesScreen
                 sectionTab={rulesSectionTab}
                 appRules={visibleAppRules}
-                groups={state.groups}
+                groups={visibleGroups}
                 installedApps={installedApps}
                 shortFeedPlatforms={visibleShortFeedPlatforms}
                 shortFeedRules={state.shortFeedRules}
@@ -1138,75 +1167,42 @@ function AppShell() {
                 todayLog={todayLog}
                 scrollToTopSignal={scrollTopSignals.rules}
                 onChangeSectionTab={setRulesSectionTab}
-                onOpenAddRule={() => {
-                  setEditingRule(null);
-                  setRuleBuilderVisible(true);
-                }}
-                onEditAppRule={(rule) => {
-                  setEditingRule(rule);
-                  setRuleBuilderVisible(true);
-                }}
+                onOpenAddRule={handleOpenAddRule}
+                onEditAppRule={handleEditAppRule}
                 onToggleAppRule={handleToggleAppRule}
-                onOpenAddGroup={() => {
-                  setEditingGroup(null);
-                  setGroupModalVisible(true);
-                }}
-                onEditGroup={(grp) => {
-                  setEditingGroup(grp);
-                  setGroupModalVisible(true);
-                }}
+                onOpenAddGroup={handleOpenAddGroup}
+                onEditGroup={handleEditGroup}
                 onToggleGroup={handleToggleGroup}
                 onToggleShortFeed={handleToggleShortFeed}
                 onToggleInstagramFeature={handleToggleInstagramFeature}
                 onToggleFacebookFeature={handleToggleFacebookFeature}
                 onToggleTikTokFeature={handleToggleTikTokFeature}
                 onChangeShortFeedMode={handleChangeShortFeedMode}
-                onChangeShortFeedAllowance={(pid, min) => {
-                  updateShortFeedRule(pid, { allowanceMinutes: min });
-                  showToast(`Kuota mikro diubah ke ${min} menit`, 'info');
-                }}
-                onOpenAddWebsite={() => {
-                  setEditingWebsite(null);
-                  setWebsiteModalVisible(true);
-                }}
+                onChangeShortFeedAllowance={handleChangeShortFeedAllowance}
+                onOpenAddWebsite={handleOpenAddWebsite}
                 onToggleAdultContentBlock={handleToggleAdultContentBlock}
-                onEditWebsite={(rule) => {
-                  setEditingWebsite(rule);
-                  setWebsiteModalVisible(true);
-                }}
+                onEditWebsite={handleEditWebsite}
                 onToggleWebsite={handleToggleWebsite}
-                onOpenAddSchedule={() => {
-                  setEditingSchedule(null);
-                  setScheduleModalVisible(true);
-                }}
-                onEditSchedule={(sched) => {
-                  setEditingSchedule(sched);
-                  setScheduleModalVisible(true);
-                }}
+                onOpenAddSchedule={handleOpenAddSchedule}
+                onEditSchedule={handleEditSchedule}
                 onToggleSchedule={handleToggleSchedule}
               />
-            </Animated.View>
+            </View>
 
-            <Animated.View style={[styles.pagePane, getPageAnimatedStyle(2)]}>
+            <View style={[styles.pagePane, { width: safePageWidth }]}>
               <InsightsScreen
                 dailyLogs={state.dailyLogs}
                 appRules={visibleAppRules}
                 installedApps={allKnownApps}
                 appCategoryOverrides={state.appCategoryOverrides}
-                onUpdateAppCategory={(pkg, next) => {
-                  setAppCategoryOverride(pkg, next);
-                  showToast(
-                    next ? 'Kategori aplikasi diperbarui' : 'Kategori dikembalikan ke otomatis',
-                    'info',
-                  );
-                }}
+                onUpdateAppCategory={handleUpdateAppCategory}
                 todayIso={todayIso}
                 totalBudgetMinutes={totalBudgetMinutes}
                 streakDays={streakDays}
                 scrollToTopSignal={scrollTopSignals.insights}
               />
-            </Animated.View>
-          </AnimatedPagerScrollView>
+            </View>
+          </Animated.ScrollView>
         )}
       </View>
 
@@ -1302,10 +1298,10 @@ function AppShell() {
         visible={quickFocusModalVisible}
         quickFocus={quickFocus}
         quickFocusRemainingMs={quickFocusRemainingMs}
-        onStart={(mins, title, strict) => {
-          startQuickFocus(mins, title, strict);
+        onStart={(mins) => {
+          startQuickFocus(mins, 'Fokus Instan', false);
           triggerSuccessFeedback();
-          showToast(`Sesi ${title} (${mins} menit) dimulai`, 'success');
+          showToast(`Sesi fokus (${mins} menit) dimulai`, 'success');
         }}
         onRequestStop={() => {
           requestCommitmentAuthorization('Mengakhiri sesi fokus lebih awal', () => {
@@ -1323,8 +1319,8 @@ function AppShell() {
           triggerSuccessFeedback();
           showToast(
             durationMinutes
-              ? `Mode Pause aktif selama ${durationMinutes} menit`
-              : 'Mode Pause aktif sampai dinyalakan lagi',
+              ? `Pause aktif selama ${durationMinutes} menit`
+              : 'Pause aktif sampai dinyalakan lagi',
             'warning',
           );
         }}

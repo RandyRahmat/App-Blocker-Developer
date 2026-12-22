@@ -60,6 +60,11 @@
     </receiver>
 
     <receiver
+      android:name="expo.modules.blockerengine.PauseExpiryReceiver"
+      android:enabled="true"
+      android:exported="false" />
+
+    <receiver
       android:name="expo.modules.blockerengine.BlockerDeviceAdminReceiver"
       android:description="@string/blocker_device_admin_description"
       android:exported="true"

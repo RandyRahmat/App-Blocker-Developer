@@ -17,7 +17,12 @@ import {
   DailyFocusLog,
   QuickFocusSession,
 } from '../types/blocker';
-import { computeTotalDailyBudgetMinutes, getTodayIsoDate } from '../utils/timeFormat';
+import {
+  computeTotalDailyBudgetMinutes,
+  createEmptyDailyLog,
+  getIsoDateFromTimestamp,
+  getTodayIsoDate,
+} from '../utils/timeFormat';
 
 const BLOCKER_STATE_STORAGE_KEY = '@app_blocker_state_v1';
 const QUICK_FOCUS_STORAGE_KEY = '@app_blocker_quick_focus_v1';
@@ -144,16 +149,60 @@ export async function loadBlockerState(): Promise<BlockerState> {
         ? parsed.appCategoryOverrides
         : {};
 
-    const pausedUntilMs =
-      typeof parsed.pausedUntilMs === 'number' &&
-      Number.isFinite(parsed.pausedUntilMs) &&
-      parsed.pausedUntilMs > Date.now()
+    const now = Date.now();
+    const rawMasterEnabled =
+      typeof parsed.masterEnabled === 'boolean' ? parsed.masterEnabled : true;
+    const rawPausedUntilMs =
+      typeof parsed.pausedUntilMs === 'number' && Number.isFinite(parsed.pausedUntilMs)
         ? parsed.pausedUntilMs
         : 0;
+    const rawPausedStartedAtMs =
+      typeof parsed.pausedStartedAtMs === 'number' && Number.isFinite(parsed.pausedStartedAtMs)
+        ? parsed.pausedStartedAtMs
+        : 0;
+    const rawPausedDurationMinutes =
+      typeof parsed.pausedDurationMinutes === 'number' &&
+      Number.isFinite(parsed.pausedDurationMinutes) &&
+      parsed.pausedDurationMinutes > 0
+        ? parsed.pausedDurationMinutes
+        : 0;
 
-    return {
-      masterEnabled: typeof parsed.masterEnabled === 'boolean' ? parsed.masterEnabled : true,
+    let pausedUntilMs = 0;
+    let pausedDurationMinutes = 0;
+    let pausedStartedAtMs = 0;
+    let expiredPauseToFlush = false;
+
+    if (rawPausedUntilMs > now) {
+      pausedUntilMs = rawPausedUntilMs;
+      pausedDurationMinutes = rawPausedDurationMinutes;
+      pausedStartedAtMs = rawPausedStartedAtMs;
+    } else if (rawPausedUntilMs > 0) {
+      // Timed Pause expired while app was closed -> finalize its actual duration into the log
+      const elapsedMin =
+        rawPausedStartedAtMs > 0
+          ? Math.max(1, Math.round((rawPausedUntilMs - rawPausedStartedAtMs) / 60_000))
+          : rawPausedDurationMinutes;
+      if (elapsedMin > 0) {
+        const dateKey = getIsoDateFromTimestamp(
+          rawPausedStartedAtMs > 0 ? rawPausedStartedAtMs : rawPausedUntilMs,
+        );
+        const budget = computeTotalDailyBudgetMinutes(appRules, groups);
+        const existing = dailyLogs[dateKey] ?? createEmptyDailyLog(dateKey, budget);
+        dailyLogs[dateKey] = {
+          ...existing,
+          pauseMinutes: (existing.pauseMinutes ?? 0) + elapsedMin,
+        };
+      }
+      expiredPauseToFlush = true;
+    } else if (!rawMasterEnabled) {
+      pausedStartedAtMs = rawPausedStartedAtMs;
+    }
+
+    const hydrated: BlockerState = {
+      masterEnabled: rawMasterEnabled,
       pausedUntilMs,
+      pausedDurationMinutes,
+      pausedStartedAtMs,
       adultContentBlockEnabled: Boolean(parsed.adultContentBlockEnabled),
       appRules,
       groups,
@@ -166,6 +215,12 @@ export async function loadBlockerState(): Promise<BlockerState> {
       dailyLogs,
       appCategoryOverrides,
     };
+
+    if (expiredPauseToFlush) {
+      void saveBlockerState(hydrated);
+    }
+
+    return hydrated;
   } catch {
     return createDefaultBlockerState();
   }

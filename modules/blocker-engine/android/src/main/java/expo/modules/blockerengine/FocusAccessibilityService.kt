@@ -129,6 +129,7 @@ class FocusAccessibilityService : AccessibilityService() {
   override fun onServiceConnected() {
     super.onServiceConnected()
     isServiceRunning = true
+    activeInstance = this
     try {
       registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
     } catch (_: Exception) {
@@ -157,6 +158,8 @@ class FocusAccessibilityService : AccessibilityService() {
       currentSessionSeconds = 0
       return
     }
+
+    PauseExpiryReceiver.notifyIfPauseJustExpired(this, cfg)
 
     if (pkg == lastAutoExitPkg && System.currentTimeMillis() - lastAutoExitAtMs < 1800L) {
       return
@@ -412,7 +415,8 @@ class FocusAccessibilityService : AccessibilityService() {
         reasonTitle = "Konten Dewasa Diblokir",
         reasonSubtitle = "Akses ke situs atau pencarian bernuansa dewasa ditahan secara otomatis (100% offline).",
         statsText = "Ditahan ${blockedCount}× hari ini",
-        allowExtension = false
+        allowExtension = false,
+        countAsAppBlock = false
       )
       return
     }
@@ -436,7 +440,8 @@ class FocusAccessibilityService : AccessibilityService() {
         reasonTitle = "Situs Dibatasi",
         reasonSubtitle = "Akses ke ${matchedRule.pattern} ditahan agar fokusmu tidak terganggu.",
         statsText = "Ditahan ${blockedCount}× hari ini",
-        allowExtension = false
+        allowExtension = false,
+        countAsAppBlock = false
       )
       return
     }
@@ -461,7 +466,8 @@ class FocusAccessibilityService : AccessibilityService() {
           reasonTitle = "Jadwal Fokus: ${sched.title}",
           reasonSubtitle = "Akses ke $matchedPattern diblokir selama jadwal berlangsung.",
           statsText = "Ditahan ${blockedCount}× hari ini",
-          allowExtension = false
+          allowExtension = false,
+          countAsAppBlock = false
         )
         return
       }
@@ -487,7 +493,8 @@ class FocusAccessibilityService : AccessibilityService() {
           reasonTitle = "Short Feed Dinonaktifkan",
           reasonSubtitle = "Akses Short Feed lewat browser ditahan agar fokusmu tetap terjaga.",
           statsText = "Ditahan ${blockedCount}× hari ini",
-          allowExtension = false
+          allowExtension = false,
+          countAsAppBlock = false
         )
       }
     }
@@ -709,6 +716,7 @@ class FocusAccessibilityService : AccessibilityService() {
       ShortFeedDetector.PLATFORM_TIKTOK -> "TikTok Short Feed"
       ShortFeedDetector.PLATFORM_DOUYIN -> "Douyin Short Feed"
       ShortFeedDetector.PLATFORM_X_REELS -> "X Videos"
+      ShortFeedDetector.PLATFORM_SHOPEE_VIDEO -> "Shopee Video"
       else -> "Short Feed"
     }
   }
@@ -803,7 +811,8 @@ class FocusAccessibilityService : AccessibilityService() {
         reasonTitle = if (isAllowanceExhausted) "Kuota Short Feed Habis" else "Short Feed Dinonaktifkan",
         reasonSubtitle = "Perisai menahan ${shortFeedLabel(platformId)} agar waktumu tetap terjaga.",
         statsText = "Ditahan ${blockedCount}× hari ini",
-        allowExtension = false
+        allowExtension = false,
+        countAsAppBlock = false
       )
     }
     pendingShortVerifyRunnable = runnable
@@ -1005,7 +1014,7 @@ class FocusAccessibilityService : AccessibilityService() {
             chosenMinutes = chosenMin,
             accentColor = cfg.accentColor
           )
-          BlockerConfigStore.incrementInterventions(this)
+          BlockerConfigStore.incrementAppBlocked(this, pkg)
           lastAutoExitPkg = pkg
           lastAutoExitAtMs = now
           stopSessionTicker()
@@ -1106,7 +1115,8 @@ class FocusAccessibilityService : AccessibilityService() {
     reasonTitle: String,
     reasonSubtitle: String,
     statsText: String,
-    allowExtension: Boolean
+    allowExtension: Boolean,
+    countAsAppBlock: Boolean = true
   ) {
     val now = System.currentTimeMillis()
     if (now - lastShieldLaunchAtMs < 800L) return
@@ -1117,7 +1127,9 @@ class FocusAccessibilityService : AccessibilityService() {
     activeForegroundPackage = null
     activeShortFeedPlatform = null
     currentSessionSeconds = 0
-    BlockerConfigStore.incrementInterventions(this)
+    if (countAsAppBlock) {
+      BlockerConfigStore.incrementAppBlocked(this, pkg)
+    }
     CalmShieldActivity.launch(
       context = this,
       packageName = pkg,
@@ -1227,7 +1239,8 @@ class FocusAccessibilityService : AccessibilityService() {
       reasonTitle = "Perlindungan Uninstall Aktif",
       reasonSubtitle = "Penghapusan atau penonaktifan izin App Blocker ditahan. Matikan fitur ini lewat Pengaturan di dalam App Blocker.",
       statsText = "Device Admin + Accessibility Guard Aktif",
-      allowExtension = false
+      allowExtension = false,
+      countAsAppBlock = false
     )
   }
 
@@ -1326,6 +1339,18 @@ class FocusAccessibilityService : AccessibilityService() {
     handler.removeCallbacks(sessionTicker)
   }
 
+  private fun triggerImmediateForegroundRecheck() {
+    handler.post {
+      val cfg = BlockerConfigStore.getConfig(this)
+      if (!BlockerConfigStore.isShieldActive(cfg)) return@post
+      val activeWindowPkg = rootInActiveWindow?.packageName?.toString() ?: return@post
+      if (shouldIgnorePackage(activeWindowPkg)) return@post
+      if (activeForegroundPackage != activeWindowPkg) {
+        handleForegroundPackageActivated(activeWindowPkg, cfg, countAsNewOpen = false)
+      }
+    }
+  }
+
   override fun onInterrupt() {
     stopSessionTicker()
     cancelPendingShortInspect()
@@ -1334,6 +1359,7 @@ class FocusAccessibilityService : AccessibilityService() {
 
   override fun onUnbind(intent: Intent?): Boolean {
     isServiceRunning = false
+    if (activeInstance === this) activeInstance = null
     stopSessionTicker()
     cancelPendingShortInspect()
     cancelPendingShortVerify()
@@ -1342,6 +1368,7 @@ class FocusAccessibilityService : AccessibilityService() {
 
   override fun onDestroy() {
     isServiceRunning = false
+    if (activeInstance === this) activeInstance = null
     stopSessionTicker()
     cancelPendingShortInspect()
     cancelPendingShortVerify()
@@ -1356,6 +1383,13 @@ class FocusAccessibilityService : AccessibilityService() {
   companion object {
     @Volatile
     var isServiceRunning: Boolean = false
+
+    @Volatile
+    private var activeInstance: FocusAccessibilityService? = null
+
+    fun recheckForegroundAfterPause() {
+      activeInstance?.triggerImmediateForegroundRecheck()
+    }
 
     @Volatile
     private var promptAcceptedPkg: String? = null

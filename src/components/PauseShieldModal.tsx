@@ -51,14 +51,14 @@ export function PauseShieldModal({
     <BottomSheetModal
       visible={visible}
       onClose={onClose}
-      title="Aktifkan Mode Pause"
+      title="Aktifkan Pause"
       subtitle="Buka sementara seluruh blokiran tanpa terkecuali"
       icon="pause-circle-outline"
       footer={
         <BottomSheetSaveButton
           label={
             indefinite
-              ? 'Aktifkan Mode Pause (Manual)'
+              ? 'Aktifkan Pause (Manual)'
               : `Pause Selama ${formatDurationMinutes(pauseMinutes)}`
           }
           onPress={handleConfirm}
@@ -69,7 +69,7 @@ export function PauseShieldModal({
         <View style={styles.noticeCard}>
           <Ionicons name="lock-open-outline" size={18} color={colors.warning} />
           <Text style={styles.noticeText}>
-            Saat Mode Pause aktif, seluruh batas aplikasi, blokir mutlak, Short Feeds, Stories, Website, dan Jadwal Fokus aktif dilepas sementara.
+            Saat Pause aktif, seluruh batas aplikasi, blokir mutlak, Short Feeds, Stories, Website, dan Jadwal Fokus aktif dilepas sementara.
           </Text>
         </View>
 

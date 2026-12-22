@@ -1,17 +1,22 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { ComponentRef, useEffect, useMemo, useRef, useState } from 'react';
+import { ComponentRef, memo, useEffect, useMemo, useRef, useState } from 'react';
 import { LayoutAnimation, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { AppBadgeIcon } from '../components/AppBadgeIcon';
 import { AppLimitCard } from '../components/AppLimitCard';
-import { FocusBudgetDial } from '../components/FocusBudgetDial';
+import {
+  ActiveScheduleHeroInfo,
+  FocusBudgetDial,
+  TierSecondsBreakdown,
+} from '../components/FocusBudgetDial';
 import { GroupLimitCard } from '../components/GroupLimitCard';
 import { ShortFeedShieldList } from '../components/ShortFeedShieldList';
 import { DAY_SHORT_LABELS, ShortFeedPlatformMeta } from '../constants/defaults';
 import { ThemeColors } from '../constants/theme';
 import { useTheme } from '../context/ThemeContext';
 import { StrictnessLevel } from '../services/commitmentLock';
+import { lookupCatalogAppMeta } from '../services/storage';
 import {
+  AppCategoryOverride,
   AppLimitGroup,
   AppLimitRule,
   DailyFocusLog,
@@ -25,8 +30,20 @@ import {
   ShortFeedRule,
   TikTokFeatureShields,
 } from '../types/blocker';
+import { classifyAppUsage } from '../utils/appCategorizer';
 import { triggerSubtleFeedback } from '../utils/haptics';
-import { formatMinuteOfDay, isScheduleActiveNow } from '../utils/timeFormat';
+import {
+  formatMinuteOfDay,
+  getActiveScheduleProgress,
+  isScheduleActiveNow,
+} from '../utils/timeFormat';
+
+const IGNORED_SCREEN_TIME_PACKAGES = new Set([
+  'com.waferdev.appblocker',
+  'com.android.systemui',
+  'com.android.permissioncontroller',
+  'com.google.android.permissioncontroller',
+]);
 
 const HOME_SECTIONS_STORAGE_KEY = '@app_blocker_home_sections_v1';
 
@@ -67,34 +84,46 @@ function SectionAccordionHeader({
 }: SectionAccordionHeaderProps) {
   return (
     <Pressable
-      style={({ pressed }) => [styles.sectionHeaderCard, pressed && styles.pressed]}
+      style={({ pressed }) => [
+        styles.sectionHeaderCard,
+        expanded && styles.sectionHeaderCardExpanded,
+        pressed && styles.pressed,
+      ]}
       onPress={onToggle}
       accessibilityRole="button"
       accessibilityState={{ expanded }}
       accessibilityLabel={`Buka atau tutup bagian ${title}`}
     >
       <View style={styles.sectionTitleGroup}>
-        <Ionicons name={icon} size={18} color={colors.primary} />
-        <Text style={styles.sectionTitle}>{title}</Text>
+        <Ionicons
+          name={icon}
+          size={16}
+          color={expanded ? colors.primary : colors.textMuted}
+        />
+        <Text style={styles.sectionTitle} numberOfLines={1}>
+          {title}
+        </Text>
+      </View>
+      <View style={styles.sectionHeaderRight}>
+        {expanded ? (
+          <Pressable
+            onPress={(e) => {
+              e.stopPropagation();
+              onManage();
+            }}
+            hitSlop={8}
+          >
+            <Text style={styles.linkText}>Atur</Text>
+          </Pressable>
+        ) : null}
         {badgeText ? (
           <View style={styles.countBadge}>
             <Text style={styles.countBadgeText}>{badgeText}</Text>
           </View>
         ) : null}
-      </View>
-      <View style={styles.sectionHeaderRight}>
-        <Pressable
-          onPress={(e) => {
-            e.stopPropagation();
-            onManage();
-          }}
-          hitSlop={8}
-        >
-          <Text style={styles.linkText}>Kelola</Text>
-        </Pressable>
         <Ionicons
           name={expanded ? 'chevron-up' : 'chevron-down'}
-          size={17}
+          size={16}
           color={colors.textMuted}
         />
       </View>
@@ -106,14 +135,13 @@ interface FocusDashboardScreenProps {
   masterEnabled: boolean;
   isShieldPaused: boolean;
   pauseRemainingMs: number;
+  pauseDurationMinutes: number;
   nativeAvailable: boolean;
   coreReady: boolean;
   missingCoreCount: number;
-  totalBudgetMinutes: number;
-  usedMinutesToday: number;
-  remainingBudgetMinutes: number;
+  appsBlockedToday: number;
+  websitesBlockedToday: number;
   shortsBlockedToday: number;
-  savedMinutesToday: number;
   streakDays: number;
   strictnessLevel: StrictnessLevel;
   quickFocus: QuickFocusSession;
@@ -122,6 +150,7 @@ interface FocusDashboardScreenProps {
   groups: AppLimitGroup[];
   schedules: FocusSchedule[];
   installedApps: InstalledAppInfo[];
+  appCategoryOverrides?: Record<string, AppCategoryOverride>;
   shortFeedPlatforms: ShortFeedPlatformMeta[];
   shortFeedRules: ShortFeedRule[];
   instagramFeatures: InstagramFeatureShields;
@@ -147,23 +176,23 @@ interface FocusDashboardScreenProps {
   onToggleFacebookFeature: (key: keyof FacebookFeatureShields) => void;
   onToggleTikTokFeature: (key: keyof TikTokFeatureShields) => void;
   onNavigateToShortFeeds: () => void;
+  onNavigateToWebsites: () => void;
   onNavigateToSchedules: () => void;
   onNavigateToAllRules: () => void;
   onNavigateToInsights: () => void;
 }
 
-export function FocusDashboardScreen({
+export const FocusDashboardScreen = memo(function FocusDashboardScreen({
   masterEnabled,
   isShieldPaused,
   pauseRemainingMs,
+  pauseDurationMinutes,
   nativeAvailable,
   coreReady,
   missingCoreCount,
-  totalBudgetMinutes,
-  usedMinutesToday,
-  remainingBudgetMinutes,
+  appsBlockedToday,
+  websitesBlockedToday,
   shortsBlockedToday,
-  savedMinutesToday,
   streakDays,
   strictnessLevel,
   quickFocus,
@@ -172,6 +201,7 @@ export function FocusDashboardScreen({
   groups,
   schedules,
   installedApps,
+  appCategoryOverrides,
   shortFeedPlatforms,
   shortFeedRules,
   instagramFeatures,
@@ -197,6 +227,7 @@ export function FocusDashboardScreen({
   onToggleFacebookFeature,
   onToggleTikTokFeature,
   onNavigateToShortFeeds,
+  onNavigateToWebsites,
   onNavigateToSchedules,
   onNavigateToAllRules,
   onNavigateToInsights,
@@ -257,10 +288,6 @@ export function FocusDashboardScreen({
     () => groups.filter((g) => g.isActive).length,
     [groups],
   );
-  const installedMap = useMemo(
-    () => new Map(installedApps.map((a) => [a.packageName, a])),
-    [installedApps],
-  );
   const sortedSchedules = useMemo(
     () =>
       [...schedules].sort((a, b) => {
@@ -278,6 +305,49 @@ export function FocusDashboardScreen({
     () => schedules.filter((s) => isScheduleActiveNow(s)).length,
     [schedules],
   );
+
+  const activeScheduleHero = useMemo<ActiveScheduleHeroInfo | null>(() => {
+    for (const sched of sortedSchedules) {
+      const progress = getActiveScheduleProgress(sched);
+      if (progress) {
+        return {
+          title: sched.title,
+          endMinuteOfDay: sched.endMinuteOfDay,
+          remainingMinutes: progress.remainingMinutes,
+          totalMinutes: progress.totalMinutes,
+        };
+      }
+    }
+    return null;
+  }, [sortedSchedules]);
+
+  const tierBreakdown = useMemo<TierSecondsBreakdown>(() => {
+    const ruleMap = new Map(appRules.map((r) => [r.packageName, r]));
+    const installedMap = new Map(installedApps.map((a) => [a.packageName, a]));
+    let productiveSeconds = 0;
+    let neutralSeconds = 0;
+    let distractingSeconds = 0;
+
+    for (const [pkg, sec] of Object.entries(todayLog.usageSecondsByPkg)) {
+      if (!sec || sec < 15 || IGNORED_SCREEN_TIME_PACKAGES.has(pkg)) continue;
+      const rule = ruleMap.get(pkg);
+      const installed = installedMap.get(pkg);
+      const meta = lookupCatalogAppMeta(pkg, installed?.appName || rule?.appName);
+      const appName = installed?.appName || rule?.appName || meta.appName;
+      const { tier } = classifyAppUsage(
+        pkg,
+        appName,
+        installed?.categoryLabel ?? meta.categoryLabel,
+        Boolean(rule?.isActive),
+        appCategoryOverrides,
+      );
+      if (tier === 'productive') productiveSeconds += sec;
+      else if (tier === 'distracting') distractingSeconds += sec;
+      else neutralSeconds += sec;
+    }
+
+    return { productiveSeconds, neutralSeconds, distractingSeconds };
+  }, [todayLog.usageSecondsByPkg, appRules, installedApps, appCategoryOverrides]);
   const activeAppRuleCount = useMemo(
     () => appRules.filter((r) => r.isActive).length,
     [appRules],
@@ -342,19 +412,25 @@ export function FocusDashboardScreen({
         masterEnabled={masterEnabled}
         isShieldPaused={isShieldPaused}
         pauseRemainingMs={pauseRemainingMs}
-        totalBudgetMinutes={totalBudgetMinutes}
-        usedMinutesToday={usedMinutesToday}
-        remainingBudgetMinutes={remainingBudgetMinutes}
+        pauseDurationMinutes={pauseDurationMinutes}
+        needsPermissionSetup={nativeAvailable && !coreReady}
+        tierBreakdown={tierBreakdown}
+        activeSchedule={activeScheduleHero}
+        appsBlockedToday={appsBlockedToday}
+        websitesBlockedToday={websitesBlockedToday}
         shortsBlockedToday={shortsBlockedToday}
-        savedMinutesToday={savedMinutesToday}
         streakDays={streakDays}
         strictnessLevel={strictnessLevel}
         quickFocus={quickFocus}
         quickFocusRemainingMs={quickFocusRemainingMs}
         onToggleMaster={onToggleMaster}
+        onOpenPermissions={onOpenPermissions}
+        onPressAppsMetric={onNavigateToAllRules}
+        onPressWebsitesMetric={onNavigateToWebsites}
         onPressShortsMetric={onNavigateToShortFeeds}
         onPressSavedMetric={onNavigateToInsights}
         onPressQuickFocus={onOpenQuickFocus}
+        onPressActiveSchedule={onNavigateToSchedules}
       />
 
       <View style={styles.ctaRow}>
@@ -380,7 +456,7 @@ export function FocusDashboardScreen({
           ]}
           onPress={onToggleMaster}
           accessibilityRole="button"
-          accessibilityLabel={isShieldPaused ? 'Aktifkan kembali perisai' : 'Buka Mode Pause'}
+          accessibilityLabel={isShieldPaused ? 'Aktifkan kembali perisai' : 'Buka Pause'}
         >
           <Ionicons
             name={isShieldPaused ? 'play' : 'pause-outline'}
@@ -394,10 +470,13 @@ export function FocusDashboardScreen({
             ]}
             numberOfLines={1}
           >
-            {isShieldPaused ? 'Aktifkan' : 'Mode Pause'}
+            {isShieldPaused ? 'Aktifkan' : 'Pause'}
           </Text>
         </Pressable>
       </View>
+
+      {/* Section Group Label */}
+      <Text style={styles.groupOverline}>PERISAI & ATURAN</Text>
 
       {/* Collapsible Short-Feed & App Surface Shields */}
       <SectionAccordionHeader
@@ -485,11 +564,14 @@ export function FocusDashboardScreen({
                     ? 'Setiap Hari'
                     : sched.daysOfWeek.map((d) => DAY_SHORT_LABELS[d]).join(', ');
                 const activeNow = isScheduleActiveNow(sched);
-                const previewApps = sched.targetPackages
-                  .slice(0, 5)
-                  .map((pkg) => installedMap.get(pkg))
-                  .filter((a): a is InstalledAppInfo => Boolean(a));
-                const extraAppCount = Math.max(0, sched.targetPackages.length - previewApps.length);
+                const scopeNote =
+                  sched.targetPackages.length > 0
+                    ? `${sched.targetPackages.length} aplikasi`
+                    : sched.targetWebsites && sched.targetWebsites.length > 0
+                      ? `${sched.targetWebsites.length} website`
+                      : sched.blockShortFeeds
+                        ? 'Short Feeds'
+                        : 'Semua berbatas';
 
                 return (
                   <Pressable
@@ -510,7 +592,7 @@ export function FocusDashboardScreen({
                               (sched.iconName as keyof typeof Ionicons.glyphMap) ||
                               'time-outline'
                             }
-                            size={18}
+                            size={17}
                             color={colors.primary}
                           />
                         </View>
@@ -521,44 +603,14 @@ export function FocusDashboardScreen({
                             </Text>
                             {activeNow ? (
                               <View style={styles.liveScheduleBadge}>
-                                <Text style={styles.liveScheduleText}>Aktif Sekarang</Text>
+                                <Text style={styles.liveScheduleText}>Aktif</Text>
                               </View>
                             ) : null}
                           </View>
-                          <Text style={styles.scheduleTime}>
-                            {formatMinuteOfDay(sched.startMinuteOfDay)} –{' '}
-                            {formatMinuteOfDay(sched.endMinuteOfDay)}  •  {daysText}
+                          <Text style={styles.scheduleTime} numberOfLines={1}>
+                            {formatMinuteOfDay(sched.startMinuteOfDay)}–
+                            {formatMinuteOfDay(sched.endMinuteOfDay)} • {daysText} • {scopeNote}
                           </Text>
-                          <Text style={styles.scheduleTag}>
-                            {sched.targetPackages.length > 0
-                              ? `Blokir Mutlak • ${sched.targetPackages.length} aplikasi`
-                              : sched.blockAllApps ||
-                                  !(sched.targetWebsites && sched.targetWebsites.length > 0)
-                                ? 'Semua aplikasi berbatas'
-                                : 'Khusus jadwal target'}
-                            {sched.targetWebsites && sched.targetWebsites.length > 0
-                              ? ` • ${sched.targetWebsites.length} website`
-                              : ''}
-                            {sched.blockShortFeeds ? ' • Short Feeds' : ''}
-                          </Text>
-                          {previewApps.length > 0 ? (
-                            <View style={styles.schedIconsRow}>
-                              {previewApps.map((app) => (
-                                <AppBadgeIcon
-                                  key={app.packageName}
-                                  iconName={app.iconName}
-                                  color={app.color}
-                                  iconUri={app.iconUri}
-                                  size={22}
-                                  iconSize={12}
-                                  borderRadius={6}
-                                />
-                              ))}
-                              {extraAppCount > 0 ? (
-                                <Text style={styles.schedMoreText}>+{extraAppCount}</Text>
-                              ) : null}
-                            </View>
-                          ) : null}
                         </View>
                       </View>
 
@@ -606,19 +658,13 @@ export function FocusDashboardScreen({
 
       {sectionsExpanded.apps ? (
         appRules.length === 0 ? (
-          <View style={styles.emptyBox}>
-            <View style={styles.emptyIconBadge}>
-              <Ionicons name="hourglass-outline" size={24} color={colors.primary} />
-            </View>
-            <Text style={styles.emptyTitle}>Belum ada aplikasi dibatasi</Text>
-            <Text style={styles.emptySubtitle}>
-              Pasang batas menit harian atau pemutus sesi pada aplikasi yang sering menyita waktumu.
-            </Text>
-            <Pressable style={styles.emptyActionBtn} onPress={onOpenAddRule}>
-              <Ionicons name="add" size={16} color={colors.primary} />
-              <Text style={styles.emptyActionText}>Tambah Batas Aplikasi</Text>
-            </Pressable>
-          </View>
+          <Pressable
+            style={({ pressed }) => [styles.compactEmptyRow, pressed && styles.pressed]}
+            onPress={onOpenAddRule}
+          >
+            <Text style={styles.compactEmptyText}>Belum ada batas aplikasi aktif</Text>
+            <Text style={styles.linkText}>+ Tambah</Text>
+          </Pressable>
         ) : (
           <View style={styles.list}>
             {appRules.map((rule) => {
@@ -655,7 +701,7 @@ export function FocusDashboardScreen({
         )
       ) : null}
 
-      {/* Bottom Quick Shortcuts: + Blokir Aplikasi & + Blokir Website */}
+      {/* Bottom Quick Shortcuts: Side-by-Side Minimalist Bar */}
       <View style={styles.bottomShortcuts}>
         <Pressable
           style={({ pressed }) => [styles.websiteShortcutBtn, pressed && styles.pressed]}
@@ -663,8 +709,10 @@ export function FocusDashboardScreen({
           accessibilityRole="button"
           accessibilityLabel="Tambah blokir aplikasi baru"
         >
-          <Ionicons name="apps-outline" size={16} color={colors.primary} />
-          <Text style={styles.websiteShortcutText}>+ Blokir Aplikasi</Text>
+          <Ionicons name="apps-outline" size={15} color={colors.primary} />
+          <Text style={styles.websiteShortcutText} numberOfLines={1}>
+            + Blokir Aplikasi
+          </Text>
         </Pressable>
 
         <Pressable
@@ -673,20 +721,22 @@ export function FocusDashboardScreen({
           accessibilityRole="button"
           accessibilityLabel="Tambah blokir website baru"
         >
-          <Ionicons name="globe-outline" size={16} color={colors.primary} />
-          <Text style={styles.websiteShortcutText}>+ Blokir Website</Text>
+          <Ionicons name="globe-outline" size={15} color={colors.primary} />
+          <Text style={styles.websiteShortcutText} numberOfLines={1}>
+            + Blokir Website
+          </Text>
         </Pressable>
       </View>
     </ScrollView>
   );
-}
+});
 
 const createStyles = (colors: ThemeColors) =>
   StyleSheet.create({
     container: {
       padding: 16,
-      paddingBottom: 32,
-      gap: 14,
+      paddingBottom: 28,
+      gap: 11,
     },
     permBanner: {
       flexDirection: 'row',
@@ -763,27 +813,38 @@ const createStyles = (colors: ThemeColors) =>
       fontWeight: '700',
     },
     bottomShortcuts: {
+      flexDirection: 'row',
       gap: 8,
+      marginTop: 2,
     },
     websiteShortcutBtn: {
+      flex: 1,
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'center',
       backgroundColor: colors.primaryLight,
-      borderRadius: 12,
+      borderRadius: 11,
       borderWidth: 1,
       borderColor: colors.primary,
-      paddingHorizontal: 14,
+      paddingHorizontal: 10,
       paddingVertical: 11,
-      gap: 7,
+      gap: 6,
     },
     websiteShortcutText: {
-      fontSize: 13.5,
+      fontSize: 12.5,
       fontWeight: '700',
       color: colors.primary,
     },
     pressed: {
-      opacity: 0.8,
+      opacity: 0.78,
+    },
+    groupOverline: {
+      fontSize: 11,
+      fontWeight: '700',
+      letterSpacing: 0.6,
+      color: colors.textMuted,
+      paddingHorizontal: 2,
+      marginTop: 4,
     },
     sectionHeaderCard: {
       flexDirection: 'row',
@@ -795,89 +856,60 @@ const createStyles = (colors: ThemeColors) =>
       borderColor: colors.border,
       paddingHorizontal: 13,
       paddingVertical: 11,
-      marginTop: 2,
+    },
+    sectionHeaderCardExpanded: {
+      borderColor: colors.primary,
     },
     sectionHeaderRight: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 10,
+      gap: 8,
     },
     sectionTitleGroup: {
       flex: 1,
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 7,
+      gap: 8,
     },
     sectionTitle: {
-      fontSize: 14.5,
+      fontSize: 13.5,
       fontWeight: '700',
       color: colors.text,
     },
     countBadge: {
-      paddingHorizontal: 8,
+      paddingHorizontal: 7,
       paddingVertical: 2,
       borderRadius: 999,
-      backgroundColor: colors.primaryLight,
+      backgroundColor: colors.surfaceElevated,
     },
     countBadgeText: {
       fontSize: 11,
       fontWeight: '700',
-      color: colors.primary,
+      color: colors.textMuted,
       fontVariant: ['tabular-nums'],
     },
     linkText: {
-      fontSize: 13,
+      fontSize: 12.5,
       fontWeight: '600',
       color: colors.primary,
     },
     list: {
-      gap: 10,
+      gap: 8,
     },
-    emptyBox: {
-      backgroundColor: colors.surface,
-      borderRadius: 13,
-      padding: 22,
-      borderWidth: 1,
-      borderColor: colors.border,
-      alignItems: 'center',
-      gap: 6,
-    },
-    emptyIconBadge: {
-      width: 48,
-      height: 48,
-      borderRadius: 24,
-      backgroundColor: colors.primaryLight,
-      alignItems: 'center',
-      justifyContent: 'center',
-      marginBottom: 4,
-    },
-    emptyTitle: {
-      fontSize: 15,
-      fontWeight: '700',
-      color: colors.text,
-    },
-    emptySubtitle: {
-      fontSize: 12.5,
-      lineHeight: 18,
-      color: colors.textMuted,
-      textAlign: 'center',
-    },
-    emptyActionBtn: {
-      marginTop: 6,
+    compactEmptyRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 5,
-      paddingHorizontal: 14,
-      paddingVertical: 8,
-      borderRadius: 999,
-      backgroundColor: colors.primaryLight,
+      justifyContent: 'space-between',
+      backgroundColor: colors.surface,
+      borderRadius: 12,
       borderWidth: 1,
-      borderColor: colors.primary,
+      borderColor: colors.border,
+      paddingHorizontal: 14,
+      paddingVertical: 13,
     },
-    emptyActionText: {
-      fontSize: 12,
-      fontWeight: '700',
-      color: colors.primary,
+    compactEmptyText: {
+      fontSize: 12.5,
+      color: colors.textMuted,
     },
     scheduleCard: {
       backgroundColor: colors.surface,
@@ -939,25 +971,7 @@ const createStyles = (colors: ThemeColors) =>
       color: colors.shield,
     },
     scheduleTime: {
-      fontSize: 12,
-      color: colors.textMuted,
-      fontVariant: ['tabular-nums'],
-    },
-    scheduleTag: {
-      fontSize: 11,
-      fontWeight: '600',
-      color: colors.primary,
-      marginTop: 2,
-    },
-    schedIconsRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 5,
-      marginTop: 5,
-    },
-    schedMoreText: {
-      fontSize: 11,
-      fontWeight: '700',
+      fontSize: 11.5,
       color: colors.textMuted,
       fontVariant: ['tabular-nums'],
     },

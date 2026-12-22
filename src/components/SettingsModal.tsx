@@ -337,13 +337,15 @@ export function SettingsModal({
   const handleOpenPrivacyPolicy = () => {
     setDialog({
       title: 'Kebijakan Privasi & Data Lokal',
-      message:
-        'App Blocker dirancang 100% offline-first untuk menjaga privasi dan ketenangan fokus Anda:\n\n' +
-        '• Seluruh aturan aplikasi, jadwal fokus, situs terblokir, dan statistik durasi disimpan hanya di memori lokal perangkat.\n' +
-        '• Layanan Aksesibilitas & inspeksi Address Bar berjalan 100% lokal di perangkat tanpa pernah merekam teks ketikan, kata sandi, atau mengirim data ke server luar.\n' +
-        '• PIN komitmen keamanan disimpan di penyimpanan terenkripsi perangkat (SecureStore).\n' +
-        '• File backup .json/.csv hanya dibuat saat Anda mengekspornya sendiri.\n' +
-        '• Anda dapat menghapus seluruh data kapan saja lewat menu Reset Data.',
+      message: 'App Blocker dirancang 100% offline-first untuk menjaga privasi dan ketenangan fokus Anda:',
+      messageAlign: 'left',
+      bullets: [
+        'Seluruh aturan aplikasi, jadwal fokus, situs terblokir, dan statistik durasi disimpan hanya di memori lokal perangkat.',
+        'Layanan Aksesibilitas & inspeksi Address Bar berjalan 100% offline di perangkat tanpa merekam teks ketikan, kata sandi, atau mengirim data ke server luar.',
+        'Filter konten dewasa (NSFW) diproses secara lokal tanpa VPN atau koneksi pihak ketiga.',
+        'PIN komitmen keamanan disimpan di penyimpanan terenkripsi perangkat (SecureStore).',
+        'Semua data hanya ada di perangkat ini dan akan hilang permanen saat data aplikasi dihapus di Pengaturan Android.',
+      ],
       tone: 'default',
       icon: 'shield-checkmark-outline',
     });

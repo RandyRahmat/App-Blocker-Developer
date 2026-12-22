@@ -1,7 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { QUICK_FOCUS_DURATIONS } from '../constants/defaults';
 import { ThemeColors } from '../constants/theme';
 import { useTheme } from '../context/ThemeContext';
 import { QuickFocusSession } from '../types/blocker';
@@ -12,22 +11,16 @@ import {
   BottomSheetSaveButton,
   BottomSheetScrollView,
 } from './BottomSheetModal';
+import { MinuteSlider } from './MinuteSlider';
 
 interface QuickFocusModalProps {
   visible: boolean;
   quickFocus: QuickFocusSession;
   quickFocusRemainingMs: number;
-  onStart: (durationMinutes: number, title: string, strict: boolean) => void;
+  onStart: (durationMinutes: number) => void;
   onRequestStop: () => void;
   onClose: () => void;
 }
-
-const SESSION_TITLES = [
-  { label: 'Deep Work', icon: 'code-slash-outline' as const },
-  { label: 'Belajar Fokus', icon: 'book-outline' as const },
-  { label: 'Rehat Sosmed', icon: 'leaf-outline' as const },
-  { label: 'Fokus Ibadah / Tenang', icon: 'moon-outline' as const },
-];
 
 export function QuickFocusModal({
   visible,
@@ -41,16 +34,19 @@ export function QuickFocusModal({
   const styles = useMemo(() => createStyles(colors), [colors]);
 
   const [duration, setDuration] = useState(25);
-  const [selectedTitle, setSelectedTitle] = useState(SESSION_TITLES[0].label);
-  const [strictLocked, setStrictLocked] = useState(false);
 
   const isRunning = quickFocus.active && quickFocusRemainingMs > 0;
+
+  const adjustMinutes = (delta: number) => {
+    triggerSubtleFeedback(8);
+    setDuration((prev) => Math.max(5, Math.min(180, prev + delta)));
+  };
 
   return (
     <BottomSheetModal
       visible={visible}
       onClose={onClose}
-      title={isRunning ? 'Sesi Fokus Berjalan' : 'Mulai Sesi Fokus Instan'}
+      title={isRunning ? 'Sesi Fokus Berjalan' : 'Mulai Sesi Fokus'}
       subtitle={
         isRunning
           ? 'Seluruh Short Feeds & aplikasi terpantau sedang dikunci'
@@ -63,7 +59,7 @@ export function QuickFocusModal({
             label={`Mulai Fokus (${formatDurationMinutes(duration)})`}
             icon="shield-checkmark-outline"
             onPress={() => {
-              onStart(duration, selectedTitle, strictLocked);
+              onStart(duration);
               onClose();
             }}
           />
@@ -81,128 +77,61 @@ export function QuickFocusModal({
               {formatCountdownMs(quickFocusRemainingMs)}
             </Text>
             <Text style={styles.runningSub}>
-              Target durasi {formatDurationMinutes(quickFocus.durationMinutes)} •{' '}
-              {quickFocus.strict ? 'Mode Terkunci (Tanpa Batal)' : 'Mode Sadar'}
+              Target durasi {formatDurationMinutes(quickFocus.durationMinutes)}
             </Text>
 
-            {quickFocus.strict ? (
-              <View style={styles.strictNotice}>
-                <Ionicons name="lock-closed" size={15} color={colors.primary} />
-                <Text style={styles.strictNoticeText}>
-                  Sesi ini dikunci ketat atas pilihanmu sendiri hingga waktu selesai.
-                </Text>
-              </View>
-            ) : (
-              <Pressable
-                style={styles.stopBtn}
-                onPress={() => {
-                  onClose();
-                  onRequestStop();
-                }}
-              >
-                <Ionicons name="stop-circle-outline" size={18} color={colors.shield} />
-                <Text style={styles.stopBtnText}>Akhiri Sesi Lebih Awal</Text>
-              </Pressable>
-            )}
-          </View>
-        ) : (
-          <>
-            <View style={styles.section}>
-              <Text style={styles.sectionLabel}>Pilih Tujuan Fokus</Text>
-              <View style={styles.presetGrid}>
-                {SESSION_TITLES.map((item) => {
-                  const selected = selectedTitle === item.label;
-                  return (
-                    <Pressable
-                      key={item.label}
-                      style={[styles.titleChip, selected && styles.titleChipSelected]}
-                      onPress={() => {
-                        triggerSubtleFeedback(8);
-                        setSelectedTitle(item.label);
-                      }}
-                    >
-                      <Ionicons
-                        name={item.icon}
-                        size={16}
-                        color={selected ? colors.primary : colors.textMuted}
-                      />
-                      <Text
-                        style={[
-                          styles.titleChipText,
-                          selected && styles.titleChipTextSelected,
-                        ]}
-                      >
-                        {item.label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </View>
-
-            <View style={styles.section}>
-              <Text style={styles.sectionLabel}>Durasi Kunci Fokus</Text>
-              <View style={styles.durationGrid}>
-                {QUICK_FOCUS_DURATIONS.map((min) => {
-                  const selected = duration === min;
-                  return (
-                    <Pressable
-                      key={min}
-                      style={[
-                        styles.durationCard,
-                        selected && styles.durationCardSelected,
-                      ]}
-                      onPress={() => {
-                        triggerSubtleFeedback(8);
-                        setDuration(min);
-                      }}
-                    >
-                      <Text
-                        style={[
-                          styles.durationNumber,
-                          selected && styles.durationNumberSelected,
-                        ]}
-                      >
-                        {formatDurationMinutes(min)}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </View>
-
             <Pressable
-              style={[
-                styles.strictToggleCard,
-                strictLocked && styles.strictToggleCardActive,
-              ]}
+              style={styles.stopBtn}
               onPress={() => {
-                triggerSubtleFeedback(10);
-                setStrictLocked((prev) => !prev);
+                onClose();
+                onRequestStop();
               }}
             >
-              <View style={styles.strictToggleLeft}>
-                <View style={styles.strictIconBox}>
-                  <Ionicons
-                    name={strictLocked ? 'lock-closed' : 'lock-open-outline'}
-                    size={18}
-                    color={colors.primary}
-                  />
-                </View>
-                <View style={styles.strictTextCol}>
-                  <Text style={styles.strictTitle}>Kunci Ketat Tanpa Batal</Text>
-                  <Text style={styles.strictSub}>
-                    Hilangkan tombol batal & tambahan +5 menit selama sesi berlangsung.
-                  </Text>
-                </View>
-              </View>
-              <Ionicons
-                name={strictLocked ? 'checkbox' : 'square-outline'}
-                size={22}
-                color={strictLocked ? colors.primary : colors.textMuted}
-              />
+              <Ionicons name="stop-circle-outline" size={18} color={colors.shield} />
+              <Text style={styles.stopBtnText}>Akhiri Sesi Lebih Awal</Text>
             </Pressable>
-          </>
+          </View>
+        ) : (
+          <View style={styles.sliderCard}>
+            <View>
+              <Text style={styles.sectionLabel}>Durasi Kunci Fokus</Text>
+              <Text style={styles.sectionSub}>
+                Geser atau atur berapa menit sesi fokus berjalan
+              </Text>
+            </View>
+
+            <View style={styles.stepperRow}>
+              <Pressable
+                style={({ pressed }) => [styles.stepBtn, pressed && styles.pressed]}
+                onPress={() => adjustMinutes(-5)}
+              >
+                <Text style={styles.stepBtnText}>-5m</Text>
+              </Pressable>
+
+              <View style={styles.minuteDisplayBox}>
+                <Text style={styles.minuteDisplayValue}>
+                  {formatDurationMinutes(duration)}
+                </Text>
+                <Text style={styles.minuteDisplaySub}>{duration} menit</Text>
+              </View>
+
+              <Pressable
+                style={({ pressed }) => [styles.stepBtn, pressed && styles.pressed]}
+                onPress={() => adjustMinutes(5)}
+              >
+                <Text style={styles.stepBtnText}>+5m</Text>
+              </Pressable>
+            </View>
+
+            <MinuteSlider
+              value={duration}
+              min={5}
+              max={180}
+              step={5}
+              ticks={[5, 25, 45, 60, 120, 180]}
+              onChange={setDuration}
+            />
+          </View>
         )}
       </BottomSheetScrollView>
     </BottomSheetModal>
@@ -212,117 +141,72 @@ export function QuickFocusModal({
 const createStyles = (colors: ThemeColors) =>
   StyleSheet.create({
     body: {
-      padding: 20,
-      gap: 18,
+      padding: 18,
+      gap: 14,
     },
-    section: {
-      gap: 10,
+    sliderCard: {
+      backgroundColor: colors.surfaceElevated,
+      borderRadius: 14,
+      borderWidth: 1,
+      borderColor: colors.primary,
+      padding: 14,
+      gap: 12,
     },
     sectionLabel: {
-      fontSize: 13,
-      fontWeight: '700',
-      color: colors.text,
-    },
-    presetGrid: {
-      flexDirection: 'row',
-      flexWrap: 'wrap',
-      gap: 8,
-    },
-    titleChip: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 7,
-      paddingHorizontal: 12,
-      paddingVertical: 9,
-      borderRadius: 11,
-      backgroundColor: colors.surfaceElevated,
-      borderWidth: 1,
-      borderColor: colors.border,
-    },
-    titleChipSelected: {
-      backgroundColor: colors.primaryLight,
-      borderColor: colors.primary,
-    },
-    titleChipText: {
-      fontSize: 12.5,
-      fontWeight: '600',
-      color: colors.textMuted,
-    },
-    titleChipTextSelected: {
-      color: colors.primary,
-      fontWeight: '700',
-    },
-    durationGrid: {
-      flexDirection: 'row',
-      flexWrap: 'wrap',
-      gap: 8,
-    },
-    durationCard: {
-      minWidth: '30%',
-      flexGrow: 1,
-      paddingVertical: 12,
-      paddingHorizontal: 10,
-      borderRadius: 12,
-      backgroundColor: colors.surfaceElevated,
-      borderWidth: 1,
-      borderColor: colors.border,
-      alignItems: 'center',
-    },
-    durationCardSelected: {
-      backgroundColor: colors.primaryLight,
-      borderColor: colors.primary,
-    },
-    durationNumber: {
-      fontSize: 14,
-      fontWeight: '700',
-      color: colors.text,
-      fontVariant: ['tabular-nums'],
-    },
-    durationNumberSelected: {
-      color: colors.primary,
-    },
-    strictToggleCard: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      gap: 12,
-      padding: 13,
-      borderRadius: 13,
-      backgroundColor: colors.surfaceElevated,
-      borderWidth: 1,
-      borderColor: colors.border,
-    },
-    strictToggleCardActive: {
-      borderColor: colors.primary,
-      backgroundColor: colors.primaryLight,
-    },
-    strictToggleLeft: {
-      flex: 1,
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 11,
-    },
-    strictIconBox: {
-      width: 36,
-      height: 36,
-      borderRadius: 10,
-      backgroundColor: colors.surface,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    strictTextCol: {
-      flex: 1,
-      gap: 2,
-    },
-    strictTitle: {
       fontSize: 13.5,
       fontWeight: '700',
       color: colors.text,
     },
-    strictSub: {
+    sectionSub: {
       fontSize: 11.5,
       color: colors.textMuted,
-      lineHeight: 16,
+      marginTop: 2,
+    },
+    stepperRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 10,
+    },
+    stepBtn: {
+      width: 56,
+      height: 50,
+      borderRadius: 12,
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.border,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    stepBtnText: {
+      fontSize: 14,
+      fontWeight: '700',
+      color: colors.primary,
+      fontVariant: ['tabular-nums'],
+    },
+    minuteDisplayBox: {
+      flex: 1,
+      height: 56,
+      borderRadius: 12,
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.primary,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    minuteDisplayValue: {
+      fontSize: 20,
+      fontWeight: '700',
+      color: colors.text,
+      fontVariant: ['tabular-nums'],
+    },
+    minuteDisplaySub: {
+      fontSize: 10.5,
+      color: colors.textMuted,
+      fontVariant: ['tabular-nums'],
+    },
+    pressed: {
+      opacity: 0.78,
     },
     runningCard: {
       alignItems: 'center',
@@ -352,22 +236,6 @@ const createStyles = (colors: ThemeColors) =>
       fontSize: 12.5,
       color: colors.textMuted,
       textAlign: 'center',
-    },
-    strictNotice: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 8,
-      backgroundColor: colors.primaryLight,
-      borderRadius: 11,
-      paddingHorizontal: 14,
-      paddingVertical: 10,
-      marginTop: 8,
-    },
-    strictNoticeText: {
-      flex: 1,
-      fontSize: 12,
-      fontWeight: '600',
-      color: colors.primary,
     },
     stopBtn: {
       marginTop: 10,

@@ -4,7 +4,8 @@ export type ShortFeedPlatformId =
   | 'tiktok'
   | 'douyin'
   | 'facebook_reels'
-  | 'x_reels';
+  | 'x_reels'
+  | 'shopee_video';
 
 export type ShortFeedMode = 'block' | 'allowance';
 
@@ -135,9 +136,12 @@ export interface DailyFocusLog {
   shortSecondsByPlatform: Record<string, number>;
   websiteBlockedByPattern?: Record<string, number>;
   featureBlockedById?: Record<string, number>;
+  appBlockedByPkg?: Record<string, number>;
   interventionsCount: number;
   focusSessionsCompleted: number;
   focusSessionMinutes: number;
+  pauseCount?: number;
+  pauseMinutes?: number;
   budgetMinutesSnapshot: number;
 }
 
@@ -185,6 +189,8 @@ export interface AppCategoryOverride {
 export interface BlockerState {
   masterEnabled: boolean;
   pausedUntilMs?: number;
+  pausedDurationMinutes?: number;
+  pausedStartedAtMs?: number;
   adultContentBlockEnabled?: boolean;
   appRules: AppLimitRule[];
   groups: AppLimitGroup[];

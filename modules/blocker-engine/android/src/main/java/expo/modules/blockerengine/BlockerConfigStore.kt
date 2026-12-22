@@ -108,6 +108,7 @@ object BlockerConfigStore {
   private const val KEY_CONFIG_JSON = "engine_config_json"
   private const val KEY_RUNTIME_DATE = "runtime_date_iso"
   private const val KEY_RUNTIME_JSON = "runtime_state_json"
+  private const val KEY_LAST_NOTIFIED_PAUSE_UNTIL = "last_notified_pause_until_ms"
 
   @Volatile
   private var cachedConfig: EngineConfigNative? = null
@@ -148,7 +149,18 @@ object BlockerConfigStore {
       cachedConfig = parsed
       prefs(context).edit().putString(KEY_CONFIG_JSON, rawJson).apply()
     }
+    PauseExpiryReceiver.syncAlarm(context, parsed)
     return parsed
+  }
+
+  @Synchronized
+  fun markPauseExpiredNotifiedIfNeeded(context: Context, pausedUntilMs: Long): Boolean {
+    if (pausedUntilMs <= 0L) return false
+    val sp = prefs(context)
+    val last = sp.getLong(KEY_LAST_NOTIFIED_PAUSE_UNTIL, 0L)
+    if (last == pausedUntilMs) return false
+    sp.edit().putLong(KEY_LAST_NOTIFIED_PAUSE_UNTIL, pausedUntilMs).apply()
+    return true
   }
 
   private fun parseConfigJson(raw: String): EngineConfigNative {
@@ -350,6 +362,7 @@ object BlockerConfigStore {
         put("shortSeconds", JSONObject())
         put("websiteBlocked", JSONObject())
         put("featureBlocked", JSONObject())
+        put("appBlocked", JSONObject())
         put("interventions", 0)
       }
       sp.edit()
@@ -576,6 +589,25 @@ object BlockerConfigStore {
   fun getShortFeedSeconds(context: Context, platformId: String): Int {
     val root = loadRuntimeJson(context)
     return root.optJSONObject("shortSeconds")?.optInt(platformId, 0) ?: 0
+  }
+
+  @Synchronized
+  fun incrementAppBlocked(context: Context, packageName: String): Int {
+    val root = loadRuntimeJson(context)
+    val ab = root.optJSONObject("appBlocked") ?: JSONObject().also { root.put("appBlocked", it) }
+    val next = ab.optInt(packageName, 0) + 1
+    ab.put(packageName, next)
+    root.put("interventions", root.optInt("interventions", 0) + 1)
+    saveRuntimeJson(context, root)
+    emitEvent(
+      "onEngineEvent",
+      mapOf(
+        "type" to "app_blocked",
+        "packageName" to packageName,
+        "count" to next
+      )
+    )
+    return next
   }
 
   @Synchronized

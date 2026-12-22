@@ -1,5 +1,5 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { ComponentRef, useEffect, useMemo, useRef, useState } from 'react';
+import { ComponentRef, memo, useEffect, useMemo, useRef, useState } from 'react';
 import { LayoutAnimation, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { AppBadgeIcon } from '../components/AppBadgeIcon';
 import { BottomSheetModal, BottomSheetSaveButton, BottomSheetScrollView } from '../components/BottomSheetModal';
@@ -23,7 +23,10 @@ import {
 } from '../utils/appCategorizer';
 import { triggerSubtleFeedback } from '../utils/haptics';
 import {
-  estimateSavedMinutesForLog,
+  countAppBlocksForLog,
+  countShortBlocksForLog,
+  countWebsiteBlocksForLog,
+  formatDateShortId,
   formatDayMonthShortId,
   formatDurationMinutes,
   getOffsetIsoDate,
@@ -87,7 +90,7 @@ interface TierGroupBucket {
 
 const SUB_CATEGORY_ICON_MAP = new Map(SUB_CATEGORY_META.map((s) => [s.key, s.icon]));
 
-export function InsightsScreen({
+export const InsightsScreen = memo(function InsightsScreen({
   dailyLogs,
   appRules,
   installedApps,
@@ -103,6 +106,7 @@ export function InsightsScreen({
   const scrollViewRef = useRef<ComponentRef<typeof ScrollView>>(null);
 
   const [period, setPeriod] = useState<InsightsPeriodMode>('7d');
+  const [selectedDateIso, setSelectedDateIso] = useState<string | null>(null);
   const [tierFilter, setTierFilter] = useState<'all' | AppImpactTier>('all');
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
 
@@ -147,6 +151,9 @@ export function InsightsScreen({
   };
 
   const matchingLogs = useMemo(() => {
+    if (selectedDateIso) {
+      return dailyLogs[selectedDateIso] ? [dailyLogs[selectedDateIso]] : [];
+    }
     const entries = Object.values(dailyLogs);
     if (period === 'today') {
       return dailyLogs[todayIso] ? [dailyLogs[todayIso]] : [];
@@ -157,25 +164,29 @@ export function InsightsScreen({
     const daysBack = period === '7d' ? 6 : 29;
     const minIso = getOffsetIsoDate(-daysBack, todayIso);
     return entries.filter((log) => log.date >= minIso && log.date <= todayIso);
-  }, [dailyLogs, period, todayIso]);
+  }, [dailyLogs, period, selectedDateIso, todayIso]);
 
   const aggregated = useMemo(() => {
     let totalUsageSeconds = 0;
-    let totalShortsBlocked = 0;
+    let totalAppsBlocked = 0;
     let totalWebsitesBlocked = 0;
-    let totalSavedMinutes = 0;
+    let totalShortsBlocked = 0;
     let totalFocusSessions = 0;
     let totalFocusMinutes = 0;
+    let totalPauseCount = 0;
+    let totalPauseMinutes = 0;
     const perPkgSeconds: Record<string, number> = {};
     const perPkgOpens: Record<string, number> = {};
 
     for (const log of matchingLogs) {
       totalUsageSeconds += sumRecordValues(log.usageSecondsByPkg);
-      totalShortsBlocked += sumRecordValues(log.shortBlockedByPlatform);
-      totalWebsitesBlocked += sumRecordValues(log.websiteBlockedByPattern);
-      totalSavedMinutes += estimateSavedMinutesForLog(log);
+      totalAppsBlocked += countAppBlocksForLog(log);
+      totalWebsitesBlocked += countWebsiteBlocksForLog(log);
+      totalShortsBlocked += countShortBlocksForLog(log);
       totalFocusSessions += log.focusSessionsCompleted;
       totalFocusMinutes += log.focusSessionMinutes;
+      totalPauseCount += log.pauseCount ?? 0;
+      totalPauseMinutes += log.pauseMinutes ?? 0;
 
       for (const [pkg, sec] of Object.entries(log.usageSecondsByPkg)) {
         perPkgSeconds[pkg] = (perPkgSeconds[pkg] ?? 0) + (sec || 0);
@@ -254,11 +265,13 @@ export function InsightsScreen({
 
     return {
       totalUsedMinutes: Math.floor(totalUsageSeconds / 60),
-      totalShortsBlocked,
+      totalAppsBlocked,
       totalWebsitesBlocked,
-      totalSavedMinutes,
+      totalShortsBlocked,
       totalFocusSessions,
       totalFocusMinutes,
+      totalPauseCount,
+      totalPauseMinutes,
       appBreakdown,
       breakdownTotalMinutes,
       tierGroups,
@@ -308,8 +321,9 @@ export function InsightsScreen({
     return aggregated.tierGroups.filter((t) => t.tier === tierFilter && t.subCategories.length > 0);
   }, [aggregated.tierGroups, tierFilter]);
 
-  const selectedPeriodLabel =
-    PERIOD_OPTIONS.find((opt) => opt.key === period)?.label ?? '7 Hari';
+  const selectedPeriodLabel = selectedDateIso
+    ? formatDateShortId(selectedDateIso)
+    : (PERIOD_OPTIONS.find((opt) => opt.key === period)?.label ?? '7 Hari');
 
   return (
     <ScrollView
@@ -323,18 +337,23 @@ export function InsightsScreen({
         todayIso={todayIso}
         fallbackBudgetMinutes={totalBudgetMinutes}
         streakDays={streakDays}
+        selectedIso={selectedDateIso}
+        onSelectDate={(iso) => {
+          setSelectedDateIso((prev) => (prev === iso ? null : iso));
+        }}
       />
 
       {/* 2. Filter Rentang Waktu: Hari Ini, 7 Hari, 30 Hari, Semua */}
       <View style={styles.periodChipsRow}>
         {PERIOD_OPTIONS.map((opt) => {
-          const selected = period === opt.key;
+          const selected = selectedDateIso === null && period === opt.key;
           return (
             <Pressable
               key={opt.key}
               style={[styles.periodChip, selected && styles.periodChipSelected]}
               onPress={() => {
                 triggerSubtleFeedback(8);
+                setSelectedDateIso(null);
                 setPeriod(opt.key);
               }}
             >
@@ -360,38 +379,65 @@ export function InsightsScreen({
 
         <View style={styles.summaryRow}>
           <View style={styles.summaryBox}>
-            <Text style={styles.summaryLabel}>Terpakai</Text>
+            <Text style={styles.summaryLabel}>App Ditahan</Text>
             <Text style={styles.summaryValue}>
-              {formatDurationMinutes(aggregated.totalUsedMinutes)}
+              {aggregated.totalAppsBlocked}×
             </Text>
           </View>
           <View style={styles.summaryBox}>
-            <Text style={styles.summaryLabel}>Distraksi Ditahan</Text>
+            <Text style={styles.summaryLabel}>Web Ditahan</Text>
+            <Text style={styles.summaryValue}>
+              {aggregated.totalWebsitesBlocked}×
+            </Text>
+          </View>
+          <View style={styles.summaryBox}>
+            <Text style={styles.summaryLabel}>Short Ditahan</Text>
             <Text style={[styles.summaryValue, { color: colors.primary }]}>
-              {aggregated.totalShortsBlocked + aggregated.totalWebsitesBlocked}×
-            </Text>
-          </View>
-          <View style={styles.summaryBox}>
-            <Text style={styles.summaryLabel}>Waktu Hemat</Text>
-            <Text style={[styles.summaryValue, { color: colors.safe }]}>
-              +{formatDurationMinutes(aggregated.totalSavedMinutes)}
+              {aggregated.totalShortsBlocked}×
             </Text>
           </View>
         </View>
 
-        {aggregated.totalFocusSessions > 0 || aggregated.totalWebsitesBlocked > 0 ? (
-          <Text style={styles.detailFooter}>
-            {aggregated.totalFocusSessions > 0
-              ? `${aggregated.totalFocusSessions} sesi fokus (${formatDurationMinutes(aggregated.totalFocusMinutes)})`
-              : ''}
-            {aggregated.totalFocusSessions > 0 && aggregated.totalWebsitesBlocked > 0
-              ? ' • '
-              : ''}
-            {aggregated.totalWebsitesBlocked > 0
-              ? `${aggregated.totalWebsitesBlocked}× situs ditahan`
-              : ''}
-          </Text>
-        ) : null}
+        <View style={styles.summaryRow}>
+          {aggregated.tierGroups.map((tg) => (
+            <View key={`rincian-${tg.tier}`} style={styles.summaryBox}>
+              <View style={styles.tierMiniLabelRow}>
+                <View
+                  style={[styles.tierMiniDot, { backgroundColor: getTierColor(tg.tier) }]}
+                />
+                <Text style={styles.summaryLabel} numberOfLines={1}>
+                  {tg.label}
+                </Text>
+              </View>
+              <Text style={[styles.summaryValue, { color: getTierColor(tg.tier) }]}>
+                {formatDurationMinutes(tg.totalMinutes)}
+              </Text>
+            </View>
+          ))}
+        </View>
+
+        <Text style={styles.detailFooter}>
+          Total layar {formatDurationMinutes(aggregated.totalUsedMinutes)}
+          {aggregated.totalFocusSessions > 0 ? (
+            <>
+              {' • '}
+              <Text style={{ color: colors.primary, fontWeight: '700' }}>
+                {aggregated.totalFocusSessions} sesi fokus (
+                {formatDurationMinutes(aggregated.totalFocusMinutes)})
+              </Text>
+            </>
+          ) : null}
+          {aggregated.totalPauseCount > 0 ? (
+            <>
+              {' • '}
+              <Text style={{ color: colors.warning, fontWeight: '700' }}>
+                {aggregated.totalPauseMinutes > 0
+                  ? `Pause ${aggregated.totalPauseCount}× (${formatDurationMinutes(aggregated.totalPauseMinutes)})`
+                  : `Pause ${aggregated.totalPauseCount}×`}
+              </Text>
+            </>
+          ) : null}
+        </Text>
       </View>
 
       {/* 4. Tren Pemakaian 7 Hari Terakhir */}
@@ -785,7 +831,7 @@ export function InsightsScreen({
       </BottomSheetModal>
     </ScrollView>
   );
-}
+});
 
 const createStyles = (colors: ThemeColors) =>
   StyleSheet.create({
@@ -837,6 +883,16 @@ const createStyles = (colors: ThemeColors) =>
     summaryLabel: {
       fontSize: 11,
       color: colors.textMuted,
+    },
+    tierMiniLabelRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+    },
+    tierMiniDot: {
+      width: 6,
+      height: 6,
+      borderRadius: 3,
     },
     summaryValue: {
       fontSize: 14,

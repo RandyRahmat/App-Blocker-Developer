@@ -6,16 +6,14 @@ import { useTheme } from '../context/ThemeContext';
 import { DailyFocusLog } from '../types/blocker';
 import { triggerSubtleFeedback } from '../utils/haptics';
 import {
+  countTotalBlocksForLog,
   DayDisciplineStatus,
-  estimateSavedMinutesForLog,
   evaluateDayDisciplineStatus,
   formatDateShortId,
   formatDayMonthShortId,
-  formatDurationMinutes,
   getMonthShortLabelId,
   getOffsetIsoDate,
   parseIsoToLocalDate,
-  sumRecordValues,
 } from '../utils/timeFormat';
 
 interface DisciplineCalendarProps {
@@ -23,6 +21,8 @@ interface DisciplineCalendarProps {
   todayIso: string;
   fallbackBudgetMinutes: number;
   streakDays?: number;
+  selectedIso?: string | null;
+  onSelectDate?: (iso: string) => void;
 }
 
 const WEEKS_PER_VIEW = 18;
@@ -37,7 +37,7 @@ interface GraphDayCell {
   isFuture: boolean;
   status: DayDisciplineStatus;
   level: GraphLevel;
-  savedMinutes: number;
+  blockedCount: number;
 }
 
 function hexToRgbChannels(hex: string): string {
@@ -66,23 +66,20 @@ function getShieldRgb(theme: ActiveTheme): string {
 function computeGraphLevel(
   log: DailyFocusLog | undefined,
   status: DayDisciplineStatus,
-  savedMinutes: number,
+  blockedCount: number,
   isFuture: boolean,
 ): GraphLevel {
   if (isFuture || status === 'empty' || !log) return 0;
   if (status === 'over') return 'over';
 
-  const shorts = sumRecordValues(log.shortBlockedByPlatform);
-  const websites = sumRecordValues(log.websiteBlockedByPattern);
   const score =
-    savedMinutes +
     log.focusSessionMinutes +
-    (shorts + websites) * 3 +
+    blockedCount * 4 +
     (status === 'clean' ? 6 : 2);
 
-  if (score >= 55) return 4;
-  if (score >= 30) return 3;
-  if (score >= 12) return 2;
+  if (score >= 45) return 4;
+  if (score >= 24) return 3;
+  if (score >= 10) return 2;
   return 1;
 }
 
@@ -115,6 +112,8 @@ export function DisciplineCalendar({
   todayIso,
   fallbackBudgetMinutes,
   streakDays = 0,
+  selectedIso = null,
+  onSelectDate,
 }: DisciplineCalendarProps) {
   const { colors, activeTheme } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
@@ -136,7 +135,7 @@ export function DisciplineCalendar({
     rangeEndIso,
     activeDaysCount,
     overDaysCount,
-    totalSavedRange,
+    totalBlockedRange,
   } = useMemo(() => {
     const todayDate = parseIsoToLocalDate(todayIso);
     const todayDow = todayDate.getDay(); // 0 = Sun .. 6 = Sat
@@ -149,7 +148,7 @@ export function DisciplineCalendar({
     let lastLabeledCol = -10;
     let activeDays = 0;
     let overDays = 0;
-    let savedSum = 0;
+    let blockedSum = 0;
 
     for (let w = 0; w < WEEKS_PER_VIEW; w += 1) {
       const weekStartIso = getOffsetIsoDate(w * 7, firstWeekSundayIso);
@@ -162,13 +161,13 @@ export function DisciplineCalendar({
         const status = isFuture
           ? 'empty'
           : evaluateDayDisciplineStatus(log, fallbackBudgetMinutes);
-        const savedMinutes = isFuture ? 0 : estimateSavedMinutesForLog(log);
-        const level = computeGraphLevel(log, status, savedMinutes, isFuture);
+        const blockedCount = isFuture ? 0 : countTotalBlocksForLog(log);
+        const level = computeGraphLevel(log, status, blockedCount, isFuture);
 
         if (!isFuture && status !== 'empty') {
           if (status === 'over') overDays += 1;
           else activeDays += 1;
-          savedSum += savedMinutes;
+          blockedSum += blockedCount;
         }
 
         const dayNum = Number(iso.slice(8, 10));
@@ -190,7 +189,7 @@ export function DisciplineCalendar({
           isFuture,
           status,
           level,
-          savedMinutes,
+          blockedCount,
         });
       }
 
@@ -205,7 +204,7 @@ export function DisciplineCalendar({
       rangeEndIso: endCandidateIso > todayIso ? todayIso : endCandidateIso,
       activeDaysCount: activeDays,
       overDaysCount: overDays,
-      totalSavedRange: savedSum,
+      totalBlockedRange: blockedSum,
     };
   }, [dailyLogs, todayIso, fallbackBudgetMinutes, weekOffset]);
 
@@ -244,7 +243,7 @@ export function DisciplineCalendar({
               {formatDayMonthShortId(rangeStartIso)} – {formatDateShortId(rangeEndIso)}
             </Text>
             <Text style={styles.headerSubtitle}>
-              {activeDaysCount} hari disiplin • +{formatDurationMinutes(totalSavedRange)} hemat
+              {activeDaysCount} hari disiplin • {totalBlockedRange}× ditahan
               {overDaysCount > 0 ? ` • ${overDaysCount} lewat` : ''}
             </Text>
           </View>
@@ -320,6 +319,7 @@ export function DisciplineCalendar({
               {weeks.map((weekCol, wIdx) => (
                 <View key={`w-${wIdx}`} style={[styles.weekColumn, { gap: CELL_GAP }]}>
                   {weekCol.map((cell) => {
+                    const isSelected = selectedIso === cell.iso;
                     const isToday = cell.iso === todayIso;
                     const bgColor = getCellBackground(
                       cell.level,
@@ -327,23 +327,41 @@ export function DisciplineCalendar({
                       colors,
                       activeTheme,
                     );
-                    const borderColor = isToday
-                      ? colors.textMuted
-                      : cell.isFuture
-                        ? 'transparent'
-                        : cell.level === 0
-                          ? colors.border
-                          : 'transparent';
+                    const borderColor = isSelected
+                      ? colors.text
+                      : isToday
+                        ? colors.textMuted
+                        : cell.isFuture
+                          ? 'transparent'
+                          : cell.level === 0
+                            ? colors.border
+                            : 'transparent';
 
                     return (
-                      <View
+                      <Pressable
                         key={cell.iso}
+                        disabled={cell.isFuture || !onSelectDate}
+                        onPress={() => {
+                          if (!onSelectDate || cell.isFuture) return;
+                          triggerSubtleFeedback(8);
+                          onSelectDate(cell.iso);
+                        }}
+                        hitSlop={2}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: isSelected }}
+                        accessibilityLabel={`${formatDateShortId(cell.iso)}, ${
+                          cell.status === 'over'
+                            ? 'lewat kuota'
+                            : cell.status === 'empty'
+                              ? 'belum ada aktivitas'
+                              : `${cell.blockedCount}× ditahan`
+                        }`}
                         style={{
                           width: cellSize,
                           height: cellSize,
                           borderRadius: cellRadius,
                           backgroundColor: bgColor,
-                          borderWidth: 1,
+                          borderWidth: isSelected ? 1.5 : 1,
                           borderColor,
                         }}
                       />

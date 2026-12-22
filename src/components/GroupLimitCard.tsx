@@ -6,6 +6,7 @@ import { useTheme } from '../context/ThemeContext';
 import { lookupCatalogAppMeta } from '../services/storage';
 import { AppLimitGroup, InstalledAppInfo } from '../types/blocker';
 import { formatDurationMinutes } from '../utils/timeFormat';
+import { AppBadgeIcon } from './AppBadgeIcon';
 
 interface GroupLimitCardProps {
   group: AppLimitGroup;
@@ -30,17 +31,21 @@ export function GroupLimitCard({
     [installedApps],
   );
 
-  const memberStats = useMemo(() => {
+  const memberApps = useMemo(() => {
     return group.packageNames.map((pkg) => {
-      const appInfo = installedMap.get(pkg) ?? lookupCatalogAppMeta(pkg);
-      const usedMin = Math.floor((usageSecondsByPkg[pkg] ?? 0) / 60);
+      const installed = installedMap.get(pkg);
+      const fallback = lookupCatalogAppMeta(pkg, installed?.appName);
       return {
         packageName: pkg,
-        appName: appInfo.appName,
-        usedMin,
+        iconName: installed?.iconName || fallback.iconName,
+        color: installed?.color || fallback.color,
+        iconUri: installed?.iconUri ?? null,
       };
     });
-  }, [group.packageNames, installedMap, usageSecondsByPkg]);
+  }, [group.packageNames, installedMap]);
+
+  const visibleMemberApps = memberApps.slice(0, 7);
+  const extraMemberCount = Math.max(0, memberApps.length - visibleMemberApps.length);
 
   const totalUsedSec = useMemo(
     () =>
@@ -152,14 +157,20 @@ export function GroupLimitCard({
       </View>
 
       <View style={styles.membersWrap}>
-        {memberStats.map((m) => (
-          <View key={m.packageName} style={styles.memberChip}>
-            <Text style={styles.memberChipText} numberOfLines={1}>
-              {m.appName}
-              {m.usedMin > 0 ? ` · ${m.usedMin}m` : ''}
-            </Text>
-          </View>
+        {visibleMemberApps.map((app) => (
+          <AppBadgeIcon
+            key={app.packageName}
+            iconName={app.iconName}
+            color={app.color}
+            iconUri={app.iconUri}
+            size={24}
+            iconSize={13}
+            borderRadius={7}
+          />
         ))}
+        {extraMemberCount > 0 ? (
+          <Text style={styles.extraMembersText}>+{extraMemberCount}</Text>
+        ) : null}
       </View>
     </Pressable>
   );
@@ -299,20 +310,13 @@ const createStyles = (colors: ThemeColors) =>
     },
     membersWrap: {
       flexDirection: 'row',
+      alignItems: 'center',
       flexWrap: 'wrap',
       gap: 6,
     },
-    memberChip: {
-      paddingHorizontal: 9,
-      paddingVertical: 4,
-      borderRadius: 999,
-      backgroundColor: colors.surfaceElevated,
-      borderWidth: 1,
-      borderColor: colors.border,
-    },
-    memberChipText: {
+    extraMembersText: {
       fontSize: 11,
-      fontWeight: '600',
+      fontWeight: '700',
       color: colors.textMuted,
       fontVariant: ['tabular-nums'],
     },

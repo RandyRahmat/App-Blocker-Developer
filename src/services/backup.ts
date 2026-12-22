@@ -201,11 +201,22 @@ export function parseAndValidateBackup(rawJson: string): ParseBackupResult {
         shortSecondsByPlatform: isRecord(val.shortSecondsByPlatform)
           ? (val.shortSecondsByPlatform as Record<string, number>)
           : {},
+        websiteBlockedByPattern: isRecord(val.websiteBlockedByPattern)
+          ? (val.websiteBlockedByPattern as Record<string, number>)
+          : {},
+        featureBlockedById: isRecord(val.featureBlockedById)
+          ? (val.featureBlockedById as Record<string, number>)
+          : {},
+        appBlockedByPkg: isRecord(val.appBlockedByPkg)
+          ? (val.appBlockedByPkg as Record<string, number>)
+          : {},
         interventionsCount: typeof val.interventionsCount === 'number' ? val.interventionsCount : 0,
         focusSessionsCompleted:
           typeof val.focusSessionsCompleted === 'number' ? val.focusSessionsCompleted : 0,
         focusSessionMinutes:
           typeof val.focusSessionMinutes === 'number' ? val.focusSessionMinutes : 0,
+        pauseCount: typeof val.pauseCount === 'number' ? val.pauseCount : 0,
+        pauseMinutes: typeof val.pauseMinutes === 'number' ? val.pauseMinutes : 0,
         budgetMinutesSnapshot:
           typeof val.budgetMinutesSnapshot === 'number' ? val.budgetMinutesSnapshot : 0,
       };
