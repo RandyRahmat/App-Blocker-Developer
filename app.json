@@ -2,6 +2,7 @@
   "expo": {
     "name": "App Blocker",
     "slug": "app-blocker",
+    "owner": "naylabasams-team",
     "version": "0.9.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -66,16 +67,16 @@
         }
       ]
     ],
-    "extra": {
-      "eas": {
-        "projectId": "26383d55-18ed-4573-b272-7d2a032940dd"
-      }
-    },
     "runtimeVersion": {
       "policy": "appVersion"
     },
     "updates": {
-      "url": "https://u.expo.dev/26383d55-18ed-4573-b272-7d2a032940dd"
+      "url": "https://u.expo.dev/0331fa9c-9c19-4094-bb4e-4685c8942296"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "0331fa9c-9c19-4094-bb4e-4685c8942296"
+      }
     }
   }
 }
