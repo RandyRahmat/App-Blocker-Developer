@@ -1,17 +1,14 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useEffect, useMemo, useState } from 'react';
 import {
+  LayoutAnimation,
   Pressable,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
-import {
-  COOLDOWN_MINUTE_PRESETS,
-  DAY_SHORT_LABELS,
-  SESSION_MINUTE_PRESETS,
-} from '../constants/defaults';
+import { DAY_SHORT_LABELS } from '../constants/defaults';
 import { ThemeColors } from '../constants/theme';
 import { useTheme } from '../context/ThemeContext';
 import {
@@ -54,13 +51,6 @@ interface RuleBuilderModalProps {
   onClose: () => void;
 }
 
-const OPEN_LIMIT_CHOICES = [0, 3, 5, 8, 12, 20];
-const INLINE_SCHEDULE_PRESETS = [
-  { label: '09:00–17:00', startH: '09', startM: '00', endH: '17', endM: '00' },
-  { label: '19:30–21:30', startH: '19', startM: '30', endH: '21', endM: '30' },
-  { label: '22:30–06:00', startH: '22', startM: '30', endH: '06', endM: '00' },
-];
-
 export function RuleBuilderModal({
   visible,
   nativeAvailable = true,
@@ -92,9 +82,12 @@ export function RuleBuilderModal({
   const [inlineEndM, setInlineEndM] = useState('00');
   const [scheduleError, setScheduleError] = useState<string | null>(null);
   const [dailyMinutes, setDailyMinutes] = useState(30);
-  const [sessionMinutes, setSessionMinutes] = useState(10);
+  const [sessionLimitEnabled, setSessionLimitEnabled] = useState(false);
+  const [sessionMinutes, setSessionMinutes] = useState(15);
   const [cooldownMinutes, setCooldownMinutes] = useState(15);
-  const [openLimitPerDay, setOpenLimitPerDay] = useState(0);
+  const [openLimitEnabled, setOpenLimitEnabled] = useState(false);
+  const [openLimitPerDay, setOpenLimitPerDay] = useState(5);
+  const [promptOnOpen, setPromptOnOpen] = useState(false);
 
   const specificAppSchedules = useMemo(
     () => schedules.filter((s) => s.targetPackages.length > 0),
@@ -133,9 +126,14 @@ export function RuleBuilderModal({
       });
       initScheduleLinkState(editingRule.packageName, editingRule);
       setDailyMinutes(editingRule.dailyLimitMinutes > 0 ? editingRule.dailyLimitMinutes : 30);
-      setSessionMinutes(editingRule.sessionLimitMinutes);
+      setSessionLimitEnabled(editingRule.sessionLimitMinutes > 0);
+      setSessionMinutes(
+        editingRule.sessionLimitMinutes > 0 ? editingRule.sessionLimitMinutes : 15,
+      );
       setCooldownMinutes(editingRule.cooldownMinutes > 0 ? editingRule.cooldownMinutes : 15);
-      setOpenLimitPerDay(editingRule.openLimitPerDay);
+      setOpenLimitEnabled(editingRule.openLimitPerDay > 0);
+      setOpenLimitPerDay(editingRule.openLimitPerDay > 0 ? editingRule.openLimitPerDay : 5);
+      setPromptOnOpen(Boolean(editingRule.promptOnOpen));
       setStep('limits');
       return;
     }
@@ -152,9 +150,12 @@ export function RuleBuilderModal({
     setInlineEndM('00');
     setScheduleError(null);
     setDailyMinutes(30);
-    setSessionMinutes(10);
+    setSessionLimitEnabled(false);
+    setSessionMinutes(15);
     setCooldownMinutes(15);
-    setOpenLimitPerDay(0);
+    setOpenLimitEnabled(false);
+    setOpenLimitPerDay(5);
+    setPromptOnOpen(false);
     setStep('app');
   }, [visible, editingRule]);
 
@@ -181,9 +182,20 @@ export function RuleBuilderModal({
     initScheduleLinkState(app.packageName, existing);
     if (existing) {
       setDailyMinutes(existing.dailyLimitMinutes > 0 ? existing.dailyLimitMinutes : 30);
-      setSessionMinutes(existing.sessionLimitMinutes);
+      setSessionLimitEnabled(existing.sessionLimitMinutes > 0);
+      setSessionMinutes(existing.sessionLimitMinutes > 0 ? existing.sessionLimitMinutes : 15);
       setCooldownMinutes(existing.cooldownMinutes > 0 ? existing.cooldownMinutes : 15);
-      setOpenLimitPerDay(existing.openLimitPerDay);
+      setOpenLimitEnabled(existing.openLimitPerDay > 0);
+      setOpenLimitPerDay(existing.openLimitPerDay > 0 ? existing.openLimitPerDay : 5);
+      setPromptOnOpen(Boolean(existing.promptOnOpen));
+    } else {
+      setDailyMinutes(30);
+      setSessionLimitEnabled(false);
+      setSessionMinutes(15);
+      setCooldownMinutes(15);
+      setOpenLimitEnabled(false);
+      setOpenLimitPerDay(5);
+      setPromptOnOpen(false);
     }
     setStep('limits');
   };
@@ -253,6 +265,11 @@ export function RuleBuilderModal({
       ? () => onSyncAppSchedules?.(selectedApp.packageName, selectedScheduleIds, newSchedulePayload)
       : undefined;
 
+    const effectiveSessionMin =
+      !alwaysBlocked && sessionLimitEnabled ? Math.max(5, sessionMinutes) : 0;
+    const effectiveOpenLimit =
+      !alwaysBlocked && openLimitEnabled ? Math.max(1, openLimitPerDay) : 0;
+
     onSave(
       {
         packageName: selectedApp.packageName,
@@ -261,10 +278,11 @@ export function RuleBuilderModal({
         color: selectedApp.color || '#0F766E',
         iconUri: selectedApp.iconUri ?? null,
         alwaysBlocked: isAlways24h,
+        promptOnOpen: alwaysBlocked ? false : promptOnOpen,
         dailyLimitMinutes: alwaysBlocked ? 0 : Math.max(5, dailyMinutes),
-        sessionLimitMinutes: alwaysBlocked ? 0 : sessionMinutes,
-        cooldownMinutes: alwaysBlocked || sessionMinutes <= 0 ? 0 : cooldownMinutes,
-        openLimitPerDay: alwaysBlocked ? 0 : openLimitPerDay,
+        sessionLimitMinutes: effectiveSessionMin,
+        cooldownMinutes: effectiveSessionMin > 0 ? Math.max(5, cooldownMinutes) : 0,
+        openLimitPerDay: effectiveOpenLimit,
         isActive: editingRule ? editingRule.isActive : true,
       },
       editingRule?.id,
@@ -689,25 +707,6 @@ export function RuleBuilderModal({
                             </View>
                           </View>
                         </View>
-
-                        <View style={styles.chipsWrap}>
-                          {INLINE_SCHEDULE_PRESETS.map((p) => (
-                            <Pressable
-                              key={p.label}
-                              style={styles.presetChip}
-                              onPress={() => {
-                                triggerSubtleFeedback(8);
-                                setScheduleError(null);
-                                setInlineStartH(p.startH);
-                                setInlineStartM(p.startM);
-                                setInlineEndH(p.endH);
-                                setInlineEndM(p.endM);
-                              }}
-                            >
-                              <Text style={styles.presetChipText}>{p.label}</Text>
-                            </Pressable>
-                          ))}
-                        </View>
                       </View>
                     ) : null}
 
@@ -722,6 +721,47 @@ export function RuleBuilderModal({
 
           {!alwaysBlocked ? (
             <>
+              {/* 0. Mindful Launch Prompt with Duration Slider */}
+              <Pressable
+                style={[styles.sectionCard, promptOnOpen && styles.promptCardActive]}
+                onPress={() => {
+                  triggerSubtleFeedback(8);
+                  setPromptOnOpen((prev) => !prev);
+                }}
+                accessibilityRole="switch"
+                accessibilityState={{ checked: promptOnOpen }}
+                accessibilityLabel="Tanya durasi sebelum masuk aplikasi"
+              >
+                <View style={styles.promptHeaderRow}>
+                  <View style={styles.promptTextCol}>
+                    <View style={styles.promptTitleLine}>
+                      <Ionicons
+                        name="hourglass-outline"
+                        size={16}
+                        color={promptOnOpen ? colors.primary : colors.textMuted}
+                      />
+                      <Text style={styles.sectionTitle}>Tanya Durasi Sebelum Masuk</Text>
+                    </View>
+                    <Text style={styles.sectionSub}>
+                      Saat dibuka, tampilkan slider pilih berapa menit pakai. Jika habis, aplikasi otomatis keluar & kirim push notifikasi.
+                    </Text>
+                  </View>
+                  <View
+                    style={[
+                      styles.togglePill,
+                      promptOnOpen ? styles.togglePillOn : styles.togglePillOff,
+                    ]}
+                  >
+                    <View
+                      style={[
+                        styles.toggleKnob,
+                        promptOnOpen ? styles.toggleKnobOn : styles.toggleKnobOff,
+                      ]}
+                    />
+                  </View>
+                </View>
+              </Pressable>
+
               {/* 1. Daily Time Quota Stepper + Slider */}
               <View style={styles.sectionCard}>
             <View style={styles.sectionTopRow}>
@@ -766,106 +806,155 @@ export function RuleBuilderModal({
             />
           </View>
 
-          {/* 2. Session Breaker + Cooldown */}
-          <View style={styles.sectionCard}>
-            <View>
-              <Text style={styles.sectionTitle}>Pemutus Sesi Sekali Buka</Text>
-              <Text style={styles.sectionSub}>
-                Cegah lupa waktu dengan membatasi durasi sekali buka lalu wajib jeda
-              </Text>
-            </View>
-
-            <View style={styles.chipsWrap}>
-              {SESSION_MINUTE_PRESETS.map((min) => {
-                const selected = sessionMinutes === min;
-                return (
-                  <Pressable
-                    key={min}
-                    style={[styles.presetChip, selected && styles.presetChipSelected]}
-                    onPress={() => {
-                      triggerSubtleFeedback(8);
-                      setSessionMinutes(min);
-                    }}
-                  >
-                    <Text
-                      style={[
-                        styles.presetChipText,
-                        selected && styles.presetChipTextSelected,
-                      ]}
-                    >
-                      {min === 0 ? 'Tanpa Batas Sesi' : `${min} mnt`}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-
-            {sessionMinutes > 0 ? (
-              <View style={styles.subControlBox}>
-                <Text style={styles.subControlLabel}>
-                  Durasi Jeda Istirahat (Cooldown):
+          {/* 2. Session Breaker + Cooldown (Toggle -> Sliders) */}
+          <View style={[styles.sectionCard, sessionLimitEnabled && styles.cardToggleActive]}>
+            <Pressable
+              style={styles.promptHeaderRow}
+              onPress={() => {
+                triggerSubtleFeedback(8);
+                try {
+                  LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                } catch {
+                  // Ignore if unsupported
+                }
+                setSessionLimitEnabled((prev) => !prev);
+              }}
+              accessibilityRole="switch"
+              accessibilityState={{ checked: sessionLimitEnabled }}
+              accessibilityLabel="Pemutus sesi sekali buka"
+            >
+              <View style={styles.promptTextCol}>
+                <Text style={styles.sectionTitle}>Pemutus Sesi Sekali Buka</Text>
+                <Text style={styles.sectionSub}>
+                  Cegah lupa waktu dengan membatasi durasi sekali buka lalu wajib jeda
                 </Text>
-                <View style={styles.chipsWrap}>
-                  {COOLDOWN_MINUTE_PRESETS.map((cd) => {
-                    const selected = cooldownMinutes === cd;
-                    return (
-                      <Pressable
-                        key={cd}
-                        style={[styles.presetChip, selected && styles.presetChipSelected]}
-                        onPress={() => {
-                          triggerSubtleFeedback(8);
-                          setCooldownMinutes(cd);
-                        }}
-                      >
-                        <Text
-                          style={[
-                            styles.presetChipText,
-                            selected && styles.presetChipTextSelected,
-                          ]}
-                        >
-                          Jeda {cd}m
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
               </View>
+              <View
+                style={[
+                  styles.togglePill,
+                  sessionLimitEnabled ? styles.togglePillOn : styles.togglePillOff,
+                ]}
+              >
+                <View
+                  style={[
+                    styles.toggleKnob,
+                    sessionLimitEnabled ? styles.toggleKnobOn : styles.toggleKnobOff,
+                  ]}
+                />
+              </View>
+            </Pressable>
+
+            {sessionLimitEnabled ? (
+              <>
+                <View style={styles.subControlBox}>
+                  <View style={styles.sliderHeaderRow}>
+                    <Text style={styles.subControlLabel}>
+                      Durasi Maksimal Sekali Buka
+                    </Text>
+                    <View style={[styles.sliderValuePill, styles.sliderValuePillActive]}>
+                      <Text style={[styles.sliderValuePillText, styles.sliderValuePillTextActive]}>
+                        {formatDurationMinutes(sessionMinutes)}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <MinuteSlider
+                    value={sessionMinutes}
+                    min={5}
+                    max={60}
+                    step={5}
+                    ticks={[5, 15, 30, 45, 60]}
+                    onChange={setSessionMinutes}
+                  />
+                </View>
+
+                <View style={styles.subControlBox}>
+                  <View style={styles.sliderHeaderRow}>
+                    <Text style={styles.subControlLabel}>
+                      Durasi Jeda Istirahat (Cooldown)
+                    </Text>
+                    <View style={[styles.sliderValuePill, styles.sliderValuePillActive]}>
+                      <Text style={[styles.sliderValuePillText, styles.sliderValuePillTextActive]}>
+                        Jeda {formatDurationMinutes(cooldownMinutes)}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <MinuteSlider
+                    value={cooldownMinutes}
+                    min={5}
+                    max={60}
+                    step={5}
+                    ticks={[5, 15, 30, 45, 60]}
+                    onChange={setCooldownMinutes}
+                  />
+                </View>
+              </>
             ) : null}
           </View>
 
-          {/* 3. Open Frequency Limit */}
-          <View style={styles.sectionCard}>
-            <View>
-              <Text style={styles.sectionTitle}>Batas Frekuensi Buka (Opsional)</Text>
-              <Text style={styles.sectionSub}>
-                Rem refleks membuka aplikasi berulang kali tanpa tujuan jelas
-              </Text>
-            </View>
+          {/* 3. Open Frequency Limit (Toggle -> Slider) */}
+          <View style={[styles.sectionCard, openLimitEnabled && styles.cardToggleActive]}>
+            <Pressable
+              style={styles.promptHeaderRow}
+              onPress={() => {
+                triggerSubtleFeedback(8);
+                try {
+                  LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                } catch {
+                  // Ignore if unsupported
+                }
+                setOpenLimitEnabled((prev) => !prev);
+              }}
+              accessibilityRole="switch"
+              accessibilityState={{ checked: openLimitEnabled }}
+              accessibilityLabel="Batas frekuensi buka harian"
+            >
+              <View style={styles.promptTextCol}>
+                <Text style={styles.sectionTitle}>Batas Frekuensi Buka</Text>
+                <Text style={styles.sectionSub}>
+                  Rem refleks membuka aplikasi berulang kali tanpa tujuan jelas
+                </Text>
+              </View>
+              <View
+                style={[
+                  styles.togglePill,
+                  openLimitEnabled ? styles.togglePillOn : styles.togglePillOff,
+                ]}
+              >
+                <View
+                  style={[
+                    styles.toggleKnob,
+                    openLimitEnabled ? styles.toggleKnobOn : styles.toggleKnobOff,
+                  ]}
+                />
+              </View>
+            </Pressable>
 
-            <View style={styles.chipsWrap}>
-              {OPEN_LIMIT_CHOICES.map((count) => {
-                const selected = openLimitPerDay === count;
-                return (
-                  <Pressable
-                    key={count}
-                    style={[styles.presetChip, selected && styles.presetChipSelected]}
-                    onPress={() => {
-                      triggerSubtleFeedback(8);
-                      setOpenLimitPerDay(count);
-                    }}
-                  >
-                    <Text
-                      style={[
-                        styles.presetChipText,
-                        selected && styles.presetChipTextSelected,
-                      ]}
-                    >
-                      {count === 0 ? 'Bebas' : `Maks ${count}×`}
+            {openLimitEnabled ? (
+              <View style={styles.subControlBox}>
+                <View style={styles.sliderHeaderRow}>
+                  <Text style={styles.subControlLabel}>
+                    Maksimal Buka per Hari
+                  </Text>
+                  <View style={[styles.sliderValuePill, styles.sliderValuePillActive]}>
+                    <Text style={[styles.sliderValuePillText, styles.sliderValuePillTextActive]}>
+                      Maks {openLimitPerDay}×
                     </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
+                  </View>
+                </View>
+
+                <MinuteSlider
+                  value={openLimitPerDay}
+                  min={1}
+                  max={30}
+                  step={1}
+                  ticks={[1, 5, 10, 20, 30]}
+                  formatTick={(v) => `${v}×`}
+                  onChange={setOpenLimitPerDay}
+                />
+              </View>
+            ) : null}
           </View>
             </>
           ) : null}
@@ -1079,32 +1168,35 @@ const createStyles = (colors: ThemeColors) =>
       color: colors.textMuted,
       fontVariant: ['tabular-nums'],
     },
-    chipsWrap: {
+    sliderHeaderRow: {
       flexDirection: 'row',
-      flexWrap: 'wrap',
-      gap: 7,
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 10,
     },
-    presetChip: {
-      paddingHorizontal: 11,
-      paddingVertical: 7,
+    cardToggleActive: {
+      borderColor: colors.primary,
+    },
+    sliderValuePill: {
+      paddingHorizontal: 10,
+      paddingVertical: 5,
       borderRadius: 999,
       backgroundColor: colors.surface,
       borderWidth: 1,
       borderColor: colors.border,
     },
-    presetChipSelected: {
+    sliderValuePillActive: {
       backgroundColor: colors.primaryLight,
       borderColor: colors.primary,
     },
-    presetChipText: {
-      fontSize: 12,
-      fontWeight: '600',
+    sliderValuePillText: {
+      fontSize: 11.5,
+      fontWeight: '700',
       color: colors.textMuted,
       fontVariant: ['tabular-nums'],
     },
-    presetChipTextSelected: {
+    sliderValuePillTextActive: {
       color: colors.primary,
-      fontWeight: '700',
     },
     subControlBox: {
       paddingTop: 10,
@@ -1113,6 +1205,7 @@ const createStyles = (colors: ThemeColors) =>
       gap: 8,
     },
     subControlLabel: {
+      flex: 1,
       fontSize: 12,
       fontWeight: '600',
       color: colors.text,
@@ -1316,5 +1409,52 @@ const createStyles = (colors: ThemeColors) =>
       fontSize: 12,
       fontWeight: '600',
       color: colors.shield,
+    },
+    promptCardActive: {
+      borderColor: colors.primary,
+      backgroundColor: colors.primaryLight,
+    },
+    promptHeaderRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 12,
+    },
+    promptTextCol: {
+      flex: 1,
+      gap: 4,
+    },
+    promptTitleLine: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+    },
+    togglePill: {
+      width: 44,
+      height: 25,
+      borderRadius: 999,
+      padding: 3,
+      justifyContent: 'center',
+    },
+    togglePillOn: {
+      backgroundColor: colors.primary,
+      alignItems: 'flex-end',
+    },
+    togglePillOff: {
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.border,
+      alignItems: 'flex-start',
+    },
+    toggleKnob: {
+      width: 19,
+      height: 19,
+      borderRadius: 10,
+    },
+    toggleKnobOn: {
+      backgroundColor: '#FFFFFF',
+    },
+    toggleKnobOff: {
+      backgroundColor: colors.textMuted,
     },
   });

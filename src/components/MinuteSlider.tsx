@@ -17,6 +17,7 @@ interface MinuteSliderProps {
   max: number;
   step?: number;
   ticks?: number[];
+  formatTick?: (tickValue: number) => string;
   onChange: (nextValue: number) => void;
 }
 
@@ -28,6 +29,7 @@ export function MinuteSlider({
   max,
   step = 5,
   ticks,
+  formatTick = formatDurationMinutes,
   onChange,
 }: MinuteSliderProps) {
   const { colors } = useTheme();
@@ -142,7 +144,7 @@ export function MinuteSlider({
               }}
             >
               <Text style={[styles.tickText, active && styles.tickTextActive]}>
-                {formatDurationMinutes(tickMin)}
+                {formatTick(tickMin)}
               </Text>
             </Pressable>
           );

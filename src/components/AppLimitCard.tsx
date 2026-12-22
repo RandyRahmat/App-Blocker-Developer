@@ -67,6 +67,9 @@ export function AppLimitCard({
     if (rule.openLimitPerDay > 0) {
       metaParts.push(`Maks ${rule.openLimitPerDay}× buka`);
     }
+    if (rule.promptOnOpen) {
+      metaParts.push('Tanya durasi');
+    }
   }
   if (groupNames.length > 0) {
     metaParts.push(`Grup: ${groupNames.join(', ')}`);

@@ -22,6 +22,7 @@ data class AppLimitRuleNative(
   val openLimitPerDay: Int,
   val groupId: String?,
   val alwaysBlocked: Boolean = false,
+  val promptOnOpen: Boolean = false,
   val isActive: Boolean
 )
 
@@ -47,7 +48,9 @@ data class FocusScheduleNative(
   val startMinuteOfDay: Int,
   val endMinuteOfDay: Int,
   val blockShortFeeds: Boolean,
+  val blockAllApps: Boolean = false,
   val targetPackages: Set<String>,
+  val targetWebsites: Set<String> = emptySet(),
   val isActive: Boolean
 )
 
@@ -55,16 +58,34 @@ data class WebsiteRuleNative(
   val id: String,
   val pattern: String,
   val label: String,
+  val matchType: String = "domain", // "domain" | "starting" | "exact"
   val scheduleOnly: Boolean,
   val isActive: Boolean
 )
 
+data class InstagramFeaturesNative(
+  val blockExplore: Boolean = false,
+  val blockStories: Boolean = false,
+  val blockSuggestions: Boolean = false
+)
+
+data class FacebookFeaturesNative(
+  val blockStories: Boolean = false
+)
+
+data class TikTokFeaturesNative(
+  val blockStories: Boolean = false
+)
+
 data class EngineConfigNative(
   val masterEnabled: Boolean = true,
+  val pausedUntilMs: Long = 0L,
   val strictnessLevel: String = "mindful", // "mindful" | "friction" | "strict"
   val themeMode: String = "oled", // "light" | "dark" | "oled"
   val accentColor: String = "#14B8A6",
   val gentleReminderEnabled: Boolean = true,
+  val uninstallProtectionEnabled: Boolean = false,
+  val adultContentBlockEnabled: Boolean = false,
   val quickFocusUntilMs: Long = 0L,
   val quickFocusTitle: String = "Sesi Fokus Instan",
   val quickFocusStrict: Boolean = false,
@@ -72,6 +93,9 @@ data class EngineConfigNative(
   val appRules: Map<String, AppLimitRuleNative> = emptyMap(),
   val groups: List<AppGroupNative> = emptyList(),
   val shortFeedRules: Map<String, ShortFeedRuleNative> = emptyMap(),
+  val instagramFeatures: InstagramFeaturesNative = InstagramFeaturesNative(),
+  val facebookFeatures: FacebookFeaturesNative = FacebookFeaturesNative(),
+  val tiktokFeatures: TikTokFeaturesNative = TikTokFeaturesNative(),
   val websiteRules: List<WebsiteRuleNative> = emptyList(),
   val schedules: List<FocusScheduleNative> = emptyList(),
   val focusNotificationEnabled: Boolean = false,
@@ -97,6 +121,14 @@ object BlockerConfigStore {
   fun todayIso(): String {
     val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
     return fmt.format(Date())
+  }
+
+  fun isShieldActive(
+    cfg: EngineConfigNative,
+    nowMs: Long = System.currentTimeMillis()
+  ): Boolean {
+    if (!cfg.masterEnabled) return false
+    return cfg.pausedUntilMs <= 0L || nowMs >= cfg.pausedUntilMs
   }
 
   fun getConfig(context: Context): EngineConfigNative {
@@ -138,6 +170,7 @@ object BlockerConfigStore {
           openLimitPerDay = obj.optInt("openLimitPerDay", 0).coerceAtLeast(0),
           groupId = obj.optString("groupId", "").takeIf { it.isNotBlank() },
           alwaysBlocked = obj.optBoolean("alwaysBlocked", false),
+          promptOnOpen = obj.optBoolean("promptOnOpen", false),
           isActive = obj.optBoolean("isActive", true)
         )
         appRulesMap[pkg] = rule
@@ -193,6 +226,12 @@ object BlockerConfigStore {
           val p = tArr.optString(j, "").trim()
           if (p.isNotEmpty()) pkgsSet.add(p)
         }
+        val webSet = mutableSetOf<String>()
+        val wArr = obj.optJSONArray("targetWebsites") ?: JSONArray()
+        for (j in 0 until wArr.length()) {
+          val w = wArr.optString(j, "").trim()
+          if (w.isNotEmpty()) webSet.add(w)
+        }
         schedulesList.add(
           FocusScheduleNative(
             id = obj.optString("id", "sched_$i"),
@@ -201,7 +240,9 @@ object BlockerConfigStore {
             startMinuteOfDay = obj.optInt("startMinuteOfDay", 540),
             endMinuteOfDay = obj.optInt("endMinuteOfDay", 1020),
             blockShortFeeds = obj.optBoolean("blockShortFeeds", true),
+            blockAllApps = obj.optBoolean("blockAllApps", pkgsSet.isEmpty() && webSet.isEmpty()),
             targetPackages = pkgsSet,
+            targetWebsites = webSet,
             isActive = obj.optBoolean("isActive", true)
           )
         )
@@ -213,11 +254,13 @@ object BlockerConfigStore {
         val obj = webArr.optJSONObject(i) ?: continue
         val pattern = obj.optString("pattern", "").trim()
         if (pattern.isEmpty()) continue
+        val fallbackMatch = if (pattern.contains("/")) "starting" else "domain"
         websiteRulesList.add(
           WebsiteRuleNative(
             id = obj.optString("id", "web_$i"),
             pattern = pattern,
             label = obj.optString("label", pattern),
+            matchType = obj.optString("matchType", fallbackMatch).ifBlank { fallbackMatch },
             scheduleOnly = obj.optBoolean("scheduleOnly", false),
             isActive = obj.optBoolean("isActive", true)
           )
@@ -231,12 +274,44 @@ object BlockerConfigStore {
         if (p.isNotEmpty()) qfPkgs.add(p)
       }
 
+      val igObj = root.optJSONObject("instagramFeatures")
+      val igFeatures = if (igObj != null) {
+        InstagramFeaturesNative(
+          blockExplore = igObj.optBoolean("blockExplore", false),
+          blockStories = igObj.optBoolean("blockStories", false),
+          blockSuggestions = igObj.optBoolean("blockSuggestions", false)
+        )
+      } else {
+        InstagramFeaturesNative()
+      }
+
+      val fbObj = root.optJSONObject("facebookFeatures")
+      val fbFeatures = if (fbObj != null) {
+        FacebookFeaturesNative(
+          blockStories = fbObj.optBoolean("blockStories", false)
+        )
+      } else {
+        FacebookFeaturesNative()
+      }
+
+      val ttObj = root.optJSONObject("tiktokFeatures")
+      val ttFeatures = if (ttObj != null) {
+        TikTokFeaturesNative(
+          blockStories = ttObj.optBoolean("blockStories", false)
+        )
+      } else {
+        TikTokFeaturesNative()
+      }
+
       EngineConfigNative(
         masterEnabled = root.optBoolean("masterEnabled", true),
+        pausedUntilMs = root.optLong("pausedUntilMs", 0L),
         strictnessLevel = root.optString("strictnessLevel", "mindful"),
         themeMode = root.optString("themeMode", "oled"),
         accentColor = root.optString("accentColor", "#14B8A6"),
         gentleReminderEnabled = root.optBoolean("gentleReminderEnabled", true),
+        uninstallProtectionEnabled = root.optBoolean("uninstallProtectionEnabled", false),
+        adultContentBlockEnabled = root.optBoolean("adultContentBlockEnabled", false),
         quickFocusUntilMs = root.optLong("quickFocusUntilMs", 0L),
         quickFocusTitle = root.optString("quickFocusTitle", "Sesi Fokus Instan"),
         quickFocusStrict = root.optBoolean("quickFocusStrict", false),
@@ -244,6 +319,9 @@ object BlockerConfigStore {
         appRules = appRulesMap,
         groups = groupsList,
         shortFeedRules = shortMap,
+        instagramFeatures = igFeatures,
+        facebookFeatures = fbFeatures,
+        tiktokFeatures = ttFeatures,
         websiteRules = websiteRulesList,
         schedules = schedulesList,
         focusNotificationEnabled = root.optBoolean("focusNotificationEnabled", false),
@@ -271,6 +349,7 @@ object BlockerConfigStore {
         put("shortBlocked", JSONObject())
         put("shortSeconds", JSONObject())
         put("websiteBlocked", JSONObject())
+        put("featureBlocked", JSONObject())
         put("interventions", 0)
       }
       sp.edit()
@@ -394,6 +473,39 @@ object BlockerConfigStore {
   }
 
   @Synchronized
+  fun grantIntendedSessionPass(context: Context, packageName: String, minutes: Int) {
+    val safeMin = minutes.coerceIn(1, 180)
+    val root = loadRuntimeJson(context)
+    val untilObj = root.optJSONObject("intendedPassUntil")
+      ?: JSONObject().also { root.put("intendedPassUntil", it) }
+    val minObj = root.optJSONObject("intendedPassMinutes")
+      ?: JSONObject().also { root.put("intendedPassMinutes", it) }
+    untilObj.put(packageName, System.currentTimeMillis() + safeMin * 60_000L)
+    minObj.put(packageName, safeMin)
+    saveRuntimeJson(context, root)
+  }
+
+  @Synchronized
+  fun getIntendedSessionUntilMs(context: Context, packageName: String): Long {
+    val root = loadRuntimeJson(context)
+    return root.optJSONObject("intendedPassUntil")?.optLong(packageName, 0L) ?: 0L
+  }
+
+  @Synchronized
+  fun getIntendedSessionMinutes(context: Context, packageName: String): Int {
+    val root = loadRuntimeJson(context)
+    return root.optJSONObject("intendedPassMinutes")?.optInt(packageName, 0) ?: 0
+  }
+
+  @Synchronized
+  fun clearIntendedSessionPass(context: Context, packageName: String) {
+    val root = loadRuntimeJson(context)
+    root.optJSONObject("intendedPassUntil")?.remove(packageName)
+    root.optJSONObject("intendedPassMinutes")?.remove(packageName)
+    saveRuntimeJson(context, root)
+  }
+
+  @Synchronized
   fun incrementShortFeedBlocked(context: Context, platformId: String): Int {
     val root = loadRuntimeJson(context)
     val sb = root.optJSONObject("shortBlocked") ?: JSONObject().also { root.put("shortBlocked", it) }
@@ -425,6 +537,25 @@ object BlockerConfigStore {
       mapOf(
         "type" to "website_blocked",
         "pattern" to pattern,
+        "count" to next
+      )
+    )
+    return next
+  }
+
+  @Synchronized
+  fun incrementFeatureBlocked(context: Context, featureId: String): Int {
+    val root = loadRuntimeJson(context)
+    val fb = root.optJSONObject("featureBlocked") ?: JSONObject().also { root.put("featureBlocked", it) }
+    val next = fb.optInt(featureId, 0) + 1
+    fb.put(featureId, next)
+    root.put("interventions", root.optInt("interventions", 0) + 1)
+    saveRuntimeJson(context, root)
+    emitEvent(
+      "onEngineEvent",
+      mapOf(
+        "type" to "feature_blocked",
+        "featureId" to featureId,
         "count" to next
       )
     )

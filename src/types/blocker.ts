@@ -32,6 +32,7 @@ export interface AppLimitRule {
   color: string;
   iconUri?: string | null;
   alwaysBlocked?: boolean;
+  promptOnOpen?: boolean;
   dailyLimitMinutes: number;
   sessionLimitMinutes: number;
   cooldownMinutes: number;
@@ -48,6 +49,7 @@ export interface NewAppLimitRuleInput {
   color: string;
   iconUri?: string | null;
   alwaysBlocked?: boolean;
+  promptOnOpen?: boolean;
   dailyLimitMinutes: number;
   sessionLimitMinutes: number;
   cooldownMinutes: number;
@@ -74,7 +76,9 @@ export interface FocusSchedule {
   startMinuteOfDay: number;
   endMinuteOfDay: number;
   blockShortFeeds: boolean;
-  targetPackages: string[]; // empty = all apps with rules
+  blockAllApps?: boolean;
+  targetPackages: string[]; // empty unless blockAllApps or specific targets
+  targetWebsites?: string[];
   isActive: boolean;
 }
 
@@ -85,14 +89,19 @@ export interface NewFocusScheduleInput {
   startMinuteOfDay: number;
   endMinuteOfDay: number;
   blockShortFeeds: boolean;
+  blockAllApps?: boolean;
   targetPackages: string[];
+  targetWebsites?: string[];
   isActive?: boolean;
 }
+
+export type WebsiteMatchType = 'domain' | 'starting' | 'exact';
 
 export interface WebsiteRule {
   id: string;
   pattern: string; // e.g., 'x.com', 'reddit.com', 'youtube.com/shorts'
   label: string;
+  matchType?: WebsiteMatchType;
   scheduleOnly: boolean;
   isActive: boolean;
   createdAt: number;
@@ -101,6 +110,7 @@ export interface WebsiteRule {
 export interface NewWebsiteRuleInput {
   pattern: string;
   label: string;
+  matchType?: WebsiteMatchType;
   scheduleOnly: boolean;
   isActive?: boolean;
 }
@@ -124,6 +134,7 @@ export interface DailyFocusLog {
   shortBlockedByPlatform: Record<string, number>;
   shortSecondsByPlatform: Record<string, number>;
   websiteBlockedByPattern?: Record<string, number>;
+  featureBlockedById?: Record<string, number>;
   interventionsCount: number;
   focusSessionsCompleted: number;
   focusSessionMinutes: number;
@@ -139,16 +150,53 @@ export interface BlockerNotificationSettings {
   statusTemplate: string;
 }
 
+export interface InstagramFeatureShields {
+  blockExplore: boolean;
+  blockStories: boolean;
+  blockSuggestions: boolean;
+}
+
+export interface FacebookFeatureShields {
+  blockStories: boolean;
+}
+
+export interface TikTokFeatureShields {
+  blockStories: boolean;
+}
+
+export type AppImpactTier = 'distracting' | 'neutral' | 'productive';
+
+export type AppSubCategory =
+  | 'Sosial Media'
+  | 'Game'
+  | 'Hiburan & Video'
+  | 'Belanja'
+  | 'Pesan'
+  | 'Browser'
+  | 'Produktivitas'
+  | 'Keuangan'
+  | 'Lainnya';
+
+export interface AppCategoryOverride {
+  tier: AppImpactTier;
+  subCategory: AppSubCategory;
+}
+
 export interface BlockerState {
   masterEnabled: boolean;
+  pausedUntilMs?: number;
+  adultContentBlockEnabled?: boolean;
   appRules: AppLimitRule[];
   groups: AppLimitGroup[];
   shortFeedRules: ShortFeedRule[];
+  instagramFeatures: InstagramFeatureShields;
+  facebookFeatures: FacebookFeatureShields;
+  tiktokFeatures: TikTokFeatureShields;
   websiteRules: WebsiteRule[];
   schedules: FocusSchedule[];
   dailyLogs: Record<string, DailyFocusLog>;
+  appCategoryOverrides?: Record<string, AppCategoryOverride>;
 }
 
 export type InsightsPeriodMode = 'today' | '7d' | '30d' | 'all';
-export type InsightsViewMode = 'chart' | 'calendar';
 export type RulesSectionTab = 'apps' | 'shorts' | 'websites' | 'schedules';

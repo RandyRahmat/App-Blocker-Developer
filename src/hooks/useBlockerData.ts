@@ -22,19 +22,23 @@ import {
   saveQuickFocusSession,
 } from '../services/storage';
 import {
+  AppCategoryOverride,
   AppLimitGroup,
   AppLimitRule,
   BlockerNotificationSettings,
   BlockerState,
   DailyFocusLog,
+  FacebookFeatureShields,
   FocusSchedule,
   InstalledAppInfo,
+  InstagramFeatureShields,
   NewAppLimitRuleInput,
   NewFocusScheduleInput,
   NewWebsiteRuleInput,
   QuickFocusSession,
   ShortFeedMode,
   ShortFeedPlatformId,
+  TikTokFeatureShields,
   WebsiteRule,
 } from '../types/blocker';
 import {
@@ -51,6 +55,7 @@ interface UseBlockerDataParams {
   activeTheme: ActiveTheme;
   accentColor: string;
   strictnessLevel: StrictnessLevel;
+  uninstallProtectionEnabled: boolean;
   notificationSettings: BlockerNotificationSettings;
 }
 
@@ -58,6 +63,7 @@ export function useBlockerData({
   activeTheme,
   accentColor,
   strictnessLevel,
+  uninstallProtectionEnabled,
   notificationSettings,
 }: UseBlockerDataParams) {
   const [loading, setLoading] = useState(true);
@@ -171,6 +177,7 @@ export function useBlockerData({
         shortBlocked?: Record<string, number>;
         shortSeconds?: Record<string, number>;
         websiteBlocked?: Record<string, number>;
+        featureBlocked?: Record<string, number>;
         interventions?: number;
       };
       const dateKey = parsed.date || getTodayIsoDate();
@@ -243,6 +250,10 @@ export function useBlockerData({
             ...(existing.websiteBlockedByPattern ?? {}),
             ...(parsed.websiteBlocked ?? {}),
           },
+          featureBlockedById: {
+            ...(existing.featureBlockedById ?? {}),
+            ...(parsed.featureBlocked ?? {}),
+          },
           interventionsCount: Math.max(
             existing.interventionsCount,
             typeof parsed.interventions === 'number' ? parsed.interventions : 0,
@@ -291,13 +302,29 @@ export function useBlockerData({
     };
   }, [loading, nativeAvailable, syncFromNativeRuntime, refreshInstalledApps]);
 
-  // Live ticker for active Quick Focus countdown
+  const pauseRemainingMs =
+    state.pausedUntilMs && state.pausedUntilMs > nowMs
+      ? state.pausedUntilMs - nowMs
+      : 0;
+  const isShieldPaused = !state.masterEnabled || pauseRemainingMs > 0;
+
+  // Live ticker for active Quick Focus or Timed Mode Pause countdown
   useEffect(() => {
-    if (!quickFocus.active) return;
+    const timedPauseActive = Boolean(state.pausedUntilMs && state.pausedUntilMs > 0);
+    if (!quickFocus.active && !timedPauseActive) return;
     const timer = setInterval(() => {
       const current = Date.now();
       setNowMs(current);
-      if (current >= quickFocus.endsAtMs) {
+
+      if (stateRef.current.pausedUntilMs && stateRef.current.pausedUntilMs > 0 && current >= stateRef.current.pausedUntilMs) {
+        persistState((prev) => ({
+          ...prev,
+          masterEnabled: true,
+          pausedUntilMs: 0,
+        }));
+      }
+
+      if (quickFocus.active && current >= quickFocus.endsAtMs) {
         const completedMinutes = quickFocus.durationMinutes;
         const empty = EMPTY_QUICK_FOCUS;
         setQuickFocus(empty);
@@ -322,7 +349,7 @@ export function useBlockerData({
       }
     }, 1000);
     return () => clearInterval(timer);
-  }, [quickFocus, persistState]);
+  }, [quickFocus, state.pausedUntilMs, persistState]);
 
   const allKnownApps = useMemo(() => {
     const extras = Object.values(extraResolvedApps);
@@ -430,17 +457,20 @@ export function useBlockerData({
       usedMinutesToday,
       shortsBlockedToday,
       streakDays,
-      masterEnabled: state.masterEnabled,
-      quickFocusActive: quickFocus.active && quickFocus.endsAtMs > Date.now(),
+      masterEnabled: !isShieldPaused,
+      quickFocusActive: !isShieldPaused && quickFocus.active && quickFocus.endsAtMs > Date.now(),
       accentColor,
     });
 
     const nativePayload = {
       masterEnabled: state.masterEnabled,
+      pausedUntilMs: state.pausedUntilMs ?? 0,
       strictnessLevel,
       themeMode: activeTheme,
       accentColor,
       gentleReminderEnabled: notificationSettings.gentleReminderEnabled,
+      uninstallProtectionEnabled,
+      adultContentBlockEnabled: Boolean(state.adultContentBlockEnabled),
       quickFocusUntilMs: quickFocus.active ? quickFocus.endsAtMs : 0,
       quickFocusTitle: quickFocus.title,
       quickFocusStrict: quickFocus.strict,
@@ -448,6 +478,9 @@ export function useBlockerData({
       appRules: visibleAppRules,
       groups: state.groups,
       shortFeedRules: state.shortFeedRules,
+      instagramFeatures: state.instagramFeatures,
+      facebookFeatures: state.facebookFeatures,
+      tiktokFeatures: state.tiktokFeatures,
       websiteRules: state.websiteRules,
       schedules: state.schedules,
       focusNotificationEnabled: notificationSettings.ongoingStatusEnabled,
@@ -466,6 +499,7 @@ export function useBlockerData({
     activeTheme,
     accentColor,
     strictnessLevel,
+    uninstallProtectionEnabled,
     notificationSettings,
     remainingBudgetMinutes,
     usedMinutesToday,
@@ -478,6 +512,36 @@ export function useBlockerData({
     persistState((prev) => ({
       ...prev,
       masterEnabled: !prev.masterEnabled,
+      pausedUntilMs: 0,
+    }));
+  }, [persistState]);
+
+  const pauseShield = useCallback(
+    (durationMinutes: number | null) => {
+      const now = Date.now();
+      setNowMs(now);
+      if (durationMinutes === null) {
+        persistState((prev) => ({
+          ...prev,
+          masterEnabled: false,
+          pausedUntilMs: 0,
+        }));
+      } else {
+        persistState((prev) => ({
+          ...prev,
+          masterEnabled: true,
+          pausedUntilMs: now + Math.max(1, durationMinutes) * 60_000,
+        }));
+      }
+    },
+    [persistState],
+  );
+
+  const resumeShield = useCallback(() => {
+    persistState((prev) => ({
+      ...prev,
+      masterEnabled: true,
+      pausedUntilMs: 0,
     }));
   }, [persistState]);
 
@@ -498,6 +562,7 @@ export function useBlockerData({
             color: input.color,
             iconUri: input.iconUri ?? current.iconUri ?? null,
             alwaysBlocked: Boolean(input.alwaysBlocked),
+            promptOnOpen: Boolean(input.promptOnOpen),
             dailyLimitMinutes: input.dailyLimitMinutes,
             sessionLimitMinutes: input.sessionLimitMinutes,
             cooldownMinutes: input.cooldownMinutes,
@@ -514,6 +579,7 @@ export function useBlockerData({
             color: input.color,
             iconUri: input.iconUri ?? null,
             alwaysBlocked: Boolean(input.alwaysBlocked),
+            promptOnOpen: Boolean(input.promptOnOpen),
             dailyLimitMinutes: input.dailyLimitMinutes,
             sessionLimitMinutes: input.sessionLimitMinutes,
             cooldownMinutes: input.cooldownMinutes,
@@ -617,21 +683,102 @@ export function useBlockerData({
     [persistState],
   );
 
+  const setAppCategoryOverride = useCallback(
+    (packageName: string, override: AppCategoryOverride | null) => {
+      persistState((prev) => {
+        const current = { ...(prev.appCategoryOverrides ?? {}) };
+        if (override === null) {
+          delete current[packageName];
+        } else {
+          current[packageName] = override;
+        }
+        return {
+          ...prev,
+          appCategoryOverrides: current,
+        };
+      });
+    },
+    [persistState],
+  );
+
+  const toggleInstagramFeature = useCallback(
+    (key: keyof InstagramFeatureShields) => {
+      persistState((prev) => ({
+        ...prev,
+        instagramFeatures: {
+          ...prev.instagramFeatures,
+          [key]: !prev.instagramFeatures[key],
+        },
+      }));
+    },
+    [persistState],
+  );
+
+  const toggleFacebookFeature = useCallback(
+    (key: keyof FacebookFeatureShields) => {
+      persistState((prev) => ({
+        ...prev,
+        facebookFeatures: {
+          ...prev.facebookFeatures,
+          [key]: !prev.facebookFeatures[key],
+        },
+      }));
+    },
+    [persistState],
+  );
+
+  const toggleTikTokFeature = useCallback(
+    (key: keyof TikTokFeatureShields) => {
+      persistState((prev) => ({
+        ...prev,
+        tiktokFeatures: {
+          ...prev.tiktokFeatures,
+          [key]: !prev.tiktokFeatures[key],
+        },
+      }));
+    },
+    [persistState],
+  );
+
+  const toggleAdultContentBlock = useCallback(() => {
+    persistState((prev) => ({
+      ...prev,
+      adultContentBlockEnabled: !prev.adultContentBlockEnabled,
+    }));
+  }, [persistState]);
+
   const upsertWebsiteRule = useCallback(
     (input: NewWebsiteRuleInput, editingId?: string) => {
-      const normalizedPattern = input.pattern
+      const resolvedMatchType =
+        input.matchType ?? (input.pattern.includes('/') ? 'starting' : 'domain');
+      const noScheme = input.pattern
         .trim()
         .toLowerCase()
         .replace(/^https?:\/\//, '')
         .replace(/^(www\.|m\.|mobile\.)/, '')
-        .replace(/[?#].*$/, '')
-        .replace(/\/+$/, '');
+        .replace(/#.*$/, '');
+
+      let normalizedPattern = noScheme.replace(/\/+$/, '');
+      if (resolvedMatchType === 'domain') {
+        normalizedPattern = noScheme
+          .split('/')[0]
+          .split('?')[0]
+          .replace(/:\d+$/, '')
+          .replace(/\.+$/, '');
+      } else {
+        const qIdx = noScheme.indexOf('?');
+        if (qIdx >= 0) {
+          normalizedPattern = `${noScheme.slice(0, qIdx).replace(/\/+$/, '')}${noScheme.slice(qIdx)}`;
+        }
+      }
 
       if (!normalizedPattern) return;
 
       persistState((prev) => {
         const existingIdx = prev.websiteRules.findIndex(
-          (w) => w.id === editingId || w.pattern === normalizedPattern,
+          (w) =>
+            w.id === editingId ||
+            (w.pattern === normalizedPattern && (w.matchType ?? 'domain') === resolvedMatchType),
         );
         const nextRules = [...prev.websiteRules];
         if (existingIdx >= 0) {
@@ -640,6 +787,7 @@ export function useBlockerData({
             ...cur,
             pattern: normalizedPattern,
             label: input.label.trim() || normalizedPattern,
+            matchType: resolvedMatchType,
             scheduleOnly: input.scheduleOnly,
             isActive: input.isActive ?? cur.isActive,
           };
@@ -648,6 +796,7 @@ export function useBlockerData({
             id: `web-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             pattern: normalizedPattern,
             label: input.label.trim() || normalizedPattern,
+            matchType: resolvedMatchType,
             scheduleOnly: input.scheduleOnly,
             isActive: input.isActive ?? true,
             createdAt: Date.now(),
@@ -710,7 +859,9 @@ export function useBlockerData({
           startMinuteOfDay: input.startMinuteOfDay,
           endMinuteOfDay: input.endMinuteOfDay,
           blockShortFeeds: input.blockShortFeeds,
+          blockAllApps: input.blockAllApps,
           targetPackages: input.targetPackages,
+          targetWebsites: input.targetWebsites ?? [],
           isActive: input.isActive ?? true,
         };
         return {
@@ -928,6 +1079,8 @@ export function useBlockerData({
     refreshInstalledApps,
     quickFocus,
     quickFocusRemainingMs,
+    isShieldPaused,
+    pauseRemainingMs,
     totalBudgetMinutes,
     usedTrackedSecondsToday,
     usedMinutesToday,
@@ -936,11 +1089,18 @@ export function useBlockerData({
     savedMinutesToday,
     streakDays,
     toggleMasterShield,
+    pauseShield,
+    resumeShield,
     upsertAppRule,
     toggleAppRule,
     deleteAppRule,
     restoreAppRule,
     updateShortFeedRule,
+    setAppCategoryOverride,
+    toggleInstagramFeature,
+    toggleFacebookFeature,
+    toggleTikTokFeature,
+    toggleAdultContentBlock,
     upsertWebsiteRule,
     toggleWebsiteRule,
     deleteWebsiteRule,

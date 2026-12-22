@@ -74,6 +74,11 @@ export function formatMonthYearId(year: number, monthIndex0: number): string {
   return `${MONTH_NAMES_ID[safeIdx]} ${year}`;
 }
 
+export function getMonthShortLabelId(monthIndex0: number): string {
+  const safeIdx = Math.max(0, Math.min(11, monthIndex0));
+  return MONTH_SHORT_ID[safeIdx];
+}
+
 export function formatDurationMinutes(totalMinutes: number): string {
   const safe = Math.max(0, Math.round(totalMinutes));
   if (safe < 60) {

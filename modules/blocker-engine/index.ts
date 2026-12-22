@@ -5,7 +5,8 @@ export type PermissionTarget =
   | 'accessibility'
   | 'overlay'
   | 'battery'
-  | 'notifications';
+  | 'notifications'
+  | 'device_admin';
 
 export interface NativePermissionsStatus {
   usageAccess: boolean;
@@ -13,6 +14,7 @@ export interface NativePermissionsStatus {
   overlay: boolean;
   notifications: boolean;
   batteryOptimizationIgnored: boolean;
+  deviceAdmin: boolean;
 }
 
 export interface NativeInstalledApp {
@@ -38,6 +40,7 @@ interface BlockerEngineNativeModule {
   consumePendingQuickAction(): string | null;
   getPermissionsStatus(): Promise<NativePermissionsStatus>;
   openPermissionSettings(target: PermissionTarget): Promise<boolean>;
+  disableDeviceAdmin(): Promise<boolean>;
   getInstalledApps(includeIcons: boolean): Promise<NativeInstalledApp[]>;
   resolvePackagesMeta(packageNames: string[]): Promise<NativeInstalledApp[]>;
   syncEngineConfig(rawConfigJson: string): Promise<boolean>;
@@ -79,6 +82,7 @@ export async function getNativePermissionsStatus(): Promise<NativePermissionsSta
       overlay: false,
       notifications: false,
       batteryOptimizationIgnored: false,
+      deviceAdmin: false,
     };
   }
   return nativeModule.getPermissionsStatus();
@@ -89,6 +93,11 @@ export async function openNativePermissionSettings(
 ): Promise<boolean> {
   if (!nativeModule) return false;
   return nativeModule.openPermissionSettings(target);
+}
+
+export async function disableNativeDeviceAdmin(): Promise<boolean> {
+  if (!nativeModule) return false;
+  return nativeModule.disableDeviceAdmin();
 }
 
 export async function getNativeInstalledApps(

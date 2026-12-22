@@ -16,6 +16,12 @@ object ShortFeedDetector {
   const val PLATFORM_FACEBOOK_REELS = "facebook_reels"
   const val PLATFORM_X_REELS = "x_reels"
 
+  const val FEATURE_INSTAGRAM_EXPLORE = "instagram_explore"
+  const val FEATURE_INSTAGRAM_STORIES = "instagram_stories"
+  const val FEATURE_INSTAGRAM_SUGGESTIONS = "instagram_suggestions"
+  const val FEATURE_FACEBOOK_STORIES = "facebook_stories"
+  const val FEATURE_TIKTOK_STORIES = "tiktok_stories"
+
   private val INSTAGRAM_PACKAGES = setOf(
     "com.instagram.android",
     "com.instagram.lite"
@@ -787,5 +793,490 @@ object ShortFeedDetector {
     if (hasSafeSurfaceGuard) return false
     if (hasImmersiveViewerId) return true
     return hasFullScreenVerticalPager && hasVideoControl && hasLikeCue && hasRepostCue
+  }
+
+  fun isInstagramPackage(packageName: String): Boolean = packageName in INSTAGRAM_PACKAGES
+
+  fun isFacebookPackage(packageName: String): Boolean = packageName in FACEBOOK_PACKAGES
+
+  fun isTikTokPackage(packageName: String): Boolean = packageName in TIKTOK_PACKAGES
+
+  /**
+   * Detects full-screen TikTok Stories Viewer (strictly avoiding Inbox lists, DM threads, FYP home tabs, and avatar rings).
+   */
+  fun detectTikTokStory(
+    packageName: String,
+    rootNode: AccessibilityNodeInfo?
+  ): Boolean {
+    if (packageName !in TIKTOK_PACKAGES || rootNode == null) return false
+
+    val rootRect = Rect()
+    rootNode.getBoundsInScreen(rootRect)
+    val screenHeight = rootRect.height().coerceAtLeast(1)
+    val topHeaderCutoffY = rootRect.top + (screenHeight * 0.24f).toInt()
+    val bottomBarStartY = rootRect.top + (screenHeight * 0.78f).toInt()
+    val storyMinH = (screenHeight * 0.55f).toInt()
+    val nodeRect = Rect()
+
+    val safeMainTabLabels = setOf(
+      "home", "beranda", "friends", "teman", "inbox", "kotak masuk",
+      "profile", "profil", "shop", "toko", "create", "buat"
+    )
+    val safeChatIds = listOf(
+      "im_chat", "chat_input", "conversation", "message_list", "inbox_fragment"
+    )
+    val storyViewerIds = listOf(
+      "story_viewer", "story_progress", "story_container", "story_player",
+      "story_header", "story_feed", "story_overlay", "story_page",
+      "immersive_story", "tt_story"
+    )
+
+    val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+    queue.addLast(rootNode to 0)
+    var visited = 0
+    val maxNodes = 900
+    val maxDepth = 22
+
+    var hasSafeMainOrChat = false
+    var hasStoryViewerId = false
+    var hasStoryBadge = false
+    var hasReplyOrReactionCue = false
+
+    while (queue.isNotEmpty() && visited < maxNodes) {
+      val (node, depth) = queue.removeFirst()
+      visited++
+
+      if (depth > 0 && !node.isVisibleToUser) continue
+
+      val resId = node.viewIdResourceName?.lowercase() ?: ""
+      if (resId.isNotEmpty()) {
+        if (safeChatIds.any { resId.contains(it) }) {
+          hasSafeMainOrChat = true
+        }
+        if (
+          !resId.contains("ring") &&
+          !resId.contains("avatar") &&
+          !resId.contains("tray") &&
+          !resId.contains("bubble") &&
+          !resId.contains("badge") &&
+          storyViewerIds.any { resId.contains(it) }
+        ) {
+          node.getBoundsInScreen(nodeRect)
+          if (nodeRect.height() >= storyMinH || resId.contains("progress")) {
+            hasStoryViewerId = true
+          }
+        }
+      }
+
+      val desc = node.contentDescription?.toString()?.trim()?.lowercase() ?: ""
+      val text = node.text?.toString()?.trim()?.lowercase() ?: ""
+
+      if (desc.isNotEmpty()) {
+        val baseTab = desc.substringBefore(",").trim()
+        if (baseTab in safeMainTabLabels) {
+          node.getBoundsInScreen(nodeRect)
+          if (nodeRect.top >= bottomBarStartY) {
+            hasSafeMainOrChat = true
+          }
+        }
+      }
+
+      val cue = if (text.isNotEmpty()) text else desc
+      if (cue.isNotEmpty()) {
+        if (
+          cue == "story" ||
+          cue == "cerita" ||
+          cue.endsWith("• story") ||
+          cue.endsWith("• cerita") ||
+          cue.startsWith("story by ") ||
+          cue.startsWith("cerita dari ")
+        ) {
+          node.getBoundsInScreen(nodeRect)
+          if (nodeRect.top in rootRect.top until topHeaderCutoffY || nodeRect.height() >= storyMinH) {
+            hasStoryBadge = true
+          }
+        }
+
+        if (
+          cue.startsWith("send message") ||
+          cue.startsWith("kirim pesan") ||
+          cue.startsWith("reply to ") ||
+          cue.startsWith("balas ")
+        ) {
+          node.getBoundsInScreen(nodeRect)
+          if (nodeRect.top >= bottomBarStartY) {
+            hasReplyOrReactionCue = true
+          }
+        }
+      }
+
+      if (depth < maxDepth) {
+        val count = node.childCount
+        for (i in 0 until count) {
+          val child = try {
+            node.getChild(i)
+          } catch (_: Exception) {
+            null
+          }
+          if (child != null) {
+            queue.addLast(child to (depth + 1))
+          }
+        }
+      }
+    }
+
+    if (hasSafeMainOrChat) return false
+    return hasStoryViewerId || (hasStoryBadge && hasReplyOrReactionCue)
+  }
+
+  /**
+   * Detects full-screen Facebook Stories Viewer (strictly avoiding Home Feed Stories tray, Reels, Photos, and main tabs).
+   */
+  fun detectFacebookStory(
+    packageName: String,
+    rootNode: AccessibilityNodeInfo?
+  ): Boolean {
+    if (packageName !in FACEBOOK_PACKAGES || rootNode == null) return false
+
+    val rootRect = Rect()
+    rootNode.getBoundsInScreen(rootRect)
+    val screenHeight = rootRect.height().coerceAtLeast(1)
+    val topHeaderCutoffY = rootRect.top + (screenHeight * 0.24f).toInt()
+    val bottomBarStartY = rootRect.top + (screenHeight * 0.78f).toInt()
+    val storyMinH = (screenHeight * 0.55f).toInt()
+    val nodeRect = Rect()
+
+    val safeMainTabIds = listOf(
+      "feed_tab", "home_tab", "reels_tab", "watch_tab",
+      "marketplace_tab", "notifications_tab", "profile_tab"
+    )
+    val safeMainTabLabels = setOf(
+      "home", "beranda", "friends", "teman", "watch", "video", "reels",
+      "marketplace", "notifications", "notifikasi", "menu"
+    )
+    val storyViewerIds = listOf(
+      "story_viewer", "stories_viewer", "fb_story_viewer", "unified_story_viewer",
+      "story_progress_bar", "stories_progress_bar", "story_card_container",
+      "story_media_container", "story_playback"
+    )
+
+    val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+    queue.addLast(rootNode to 0)
+    var visited = 0
+    val maxNodes = 900
+    val maxDepth = 22
+
+    var hasSafeMainTab = false
+    var hasHomeTray = false
+    var hasStoryViewerId = false
+    var hasStoryMediaDesc = false
+    var hasTopCloseBtn = false
+    var hasStoryReplyBox = false
+
+    while (queue.isNotEmpty() && visited < maxNodes) {
+      val (node, depth) = queue.removeFirst()
+      visited++
+
+      if (depth > 0 && !node.isVisibleToUser) continue
+
+      val resId = node.viewIdResourceName?.lowercase() ?: ""
+      if (resId.isNotEmpty()) {
+        if (safeMainTabIds.any { resId.contains(it) } && isTabNodeActive(node)) {
+          hasSafeMainTab = true
+        }
+        if (resId.contains("story_tray") || resId.contains("stories_tray") || resId.contains("create_story")) {
+          hasHomeTray = true
+        }
+        if (
+          !resId.contains("tray") &&
+          !resId.contains("pog") &&
+          !resId.contains("tile") &&
+          storyViewerIds.any { resId.contains(it) }
+        ) {
+          node.getBoundsInScreen(nodeRect)
+          if (nodeRect.height() >= storyMinH || resId.contains("progress_bar")) {
+            hasStoryViewerId = true
+          }
+        }
+      }
+
+      val desc = node.contentDescription?.toString()?.trim()?.lowercase() ?: ""
+      val text = node.text?.toString()?.trim()?.lowercase() ?: ""
+
+      if (
+        desc == "create story" || desc == "buat cerita" ||
+        text == "create story" || text == "buat cerita" ||
+        desc.startsWith("create story,") || desc.startsWith("buat cerita,")
+      ) {
+        hasHomeTray = true
+      }
+
+      if (desc.isNotEmpty()) {
+        val baseTab = desc.substringBefore(",").trim()
+        if (baseTab in safeMainTabLabels) {
+          node.getBoundsInScreen(nodeRect)
+          if (nodeRect.top >= bottomBarStartY && isTabNodeActive(node)) {
+            hasSafeMainTab = true
+          }
+        }
+        if (desc.startsWith("story by ") || desc.startsWith("cerita dari ")) {
+          node.getBoundsInScreen(nodeRect)
+          if (nodeRect.height() >= storyMinH) {
+            hasStoryMediaDesc = true
+          }
+        }
+        if (desc == "close" || desc == "tutup" || desc == "close story" || desc == "tutup cerita") {
+          node.getBoundsInScreen(nodeRect)
+          if (nodeRect.top in rootRect.top until topHeaderCutoffY) {
+            hasTopCloseBtn = true
+          }
+        }
+      }
+
+      val cue = if (text.isNotEmpty()) text else desc
+      if (
+        cue.startsWith("send message") ||
+        cue.startsWith("kirim pesan") ||
+        cue.startsWith("reply to ") ||
+        cue.startsWith("balas ke ") ||
+        cue.startsWith("balas ")
+      ) {
+        node.getBoundsInScreen(nodeRect)
+        if (nodeRect.top >= bottomBarStartY) {
+          hasStoryReplyBox = true
+        }
+      }
+
+      if (depth < maxDepth) {
+        val count = node.childCount
+        for (i in 0 until count) {
+          val child = try {
+            node.getChild(i)
+          } catch (_: Exception) {
+            null
+          }
+          if (child != null) {
+            queue.addLast(child to (depth + 1))
+          }
+        }
+      }
+    }
+
+    if (hasSafeMainTab || hasHomeTray) return false
+    return hasStoryViewerId || hasStoryMediaDesc || (hasTopCloseBtn && hasStoryReplyBox)
+  }
+
+  /**
+   * Detects granular Instagram distraction surfaces (Stories, Explore/Search, Suggested Feed)
+   * strictly based on user-enabled toggles.
+   */
+  fun detectInstagramFeature(
+    packageName: String,
+    rootNode: AccessibilityNodeInfo?,
+    blockExplore: Boolean,
+    blockStories: Boolean,
+    blockSuggestions: Boolean
+  ): String? {
+    if (packageName !in INSTAGRAM_PACKAGES || rootNode == null) return null
+    if (!blockExplore && !blockStories && !blockSuggestions) return null
+
+    val rootRect = Rect()
+    rootNode.getBoundsInScreen(rootRect)
+    val screenHeight = rootRect.height().coerceAtLeast(1)
+    val bottomBarStartY = rootRect.top + (screenHeight * 0.78f).toInt()
+    val storyMinH = (screenHeight * 0.55f).toInt()
+    val nodeRect = Rect()
+
+    val exploreTabLabels = setOf(
+      "search", "search and explore", "explore",
+      "cari", "cari dan jelajahi", "jelajahi", "telusuri"
+    )
+    val suggestionMarkers = listOf(
+      "suggested for you",
+      "disarankan untuk anda",
+      "suggested posts",
+      "postingan yang disarankan",
+      "suggested reels",
+      "reels yang disarankan",
+      "new suggestions",
+      "saran baru",
+      "you're all caught up",
+      "anda sudah melihat semuanya",
+      "because you watched",
+      "karena anda menonton"
+    )
+
+    val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+    queue.addLast(rootNode to 0)
+    var visited = 0
+    val maxNodes = 900
+    val maxDepth = 22
+
+    var inDmOrProfileOrHome = false
+    var inHomeFeed = false
+    var inStoriesViewer = false
+    var inExplore = false
+    var hasSuggestionFeed = false
+
+    while (queue.isNotEmpty() && visited < maxNodes) {
+      val (node, depth) = queue.removeFirst()
+      visited++
+
+      if (depth > 0 && !node.isVisibleToUser) continue
+
+      val resId = node.viewIdResourceName?.lowercase() ?: ""
+      if (resId.isNotEmpty()) {
+        if (
+          resId.contains("direct_thread") ||
+          resId.contains("direct_inbox") ||
+          resId.contains("row_thread_composer") ||
+          resId.contains("profile_header") ||
+          ((resId.contains("feed_tab") || resId.contains("profile_tab")) && isTabNodeActive(node))
+        ) {
+          inDmOrProfileOrHome = true
+        }
+
+        if (
+          resId.contains("story_tray") ||
+          resId.contains("reel_tray") ||
+          (resId.contains("feed_tab") && isTabNodeActive(node))
+        ) {
+          inHomeFeed = true
+        }
+
+        // Stories Viewer (strictly full-screen reel_viewer_*, never story_tray)
+        if (
+          blockStories &&
+          !resId.contains("tray") &&
+          (resId.contains("reel_viewer_root") ||
+            resId.contains("reel_viewer_texture_view") ||
+            resId.contains("reel_viewer_progress_bar") ||
+            resId.contains("reel_viewer_media_container") ||
+            resId.contains("reel_viewer_page_container"))
+        ) {
+          node.getBoundsInScreen(nodeRect)
+          if (nodeRect.height() >= storyMinH || resId.contains("reel_viewer_progress_bar")) {
+            inStoriesViewer = true
+          }
+        }
+
+        // Explore / Search tab & feed (never DM inbox search)
+        if (blockExplore) {
+          if (
+            (resId.contains("search_tab") || resId.contains("explore_tab")) &&
+            isTabNodeActive(node)
+          ) {
+            inExplore = true
+          } else if (
+            !resId.contains("direct") &&
+            (resId.contains("action_bar_search_edit_text") ||
+              resId.contains("explore_recycler_view") ||
+              resId.contains("discovery_feed"))
+          ) {
+            inExplore = true
+          }
+        }
+      }
+
+      val desc = node.contentDescription?.toString()?.trim()?.lowercase() ?: ""
+      val text = node.text?.toString()?.trim()?.lowercase() ?: ""
+
+      if (blockStories && (desc.startsWith("story by ") || desc.startsWith("cerita dari "))) {
+        node.getBoundsInScreen(nodeRect)
+        if (nodeRect.height() >= storyMinH) {
+          inStoriesViewer = true
+        }
+      }
+
+      if (blockExplore && desc.isNotEmpty()) {
+        val baseTab = desc.substringBefore(",").trim()
+        if (baseTab in exploreTabLabels) {
+          node.getBoundsInScreen(nodeRect)
+          if (nodeRect.top >= bottomBarStartY && isTabNodeActive(node)) {
+            inExplore = true
+          }
+        }
+      }
+
+      if (blockSuggestions && !hasSuggestionFeed) {
+        val combined = if (text.isNotEmpty()) text else desc
+        if (combined.isNotEmpty() && suggestionMarkers.any { combined == it || combined.startsWith(it) }) {
+          hasSuggestionFeed = true
+        }
+      }
+
+      if (depth < maxDepth) {
+        val count = node.childCount
+        for (i in 0 until count) {
+          val child = try {
+            node.getChild(i)
+          } catch (_: Exception) {
+            null
+          }
+          if (child != null) {
+            queue.addLast(child to (depth + 1))
+          }
+        }
+      }
+    }
+
+    if (blockStories && inStoriesViewer && !inHomeFeed) {
+      return FEATURE_INSTAGRAM_STORIES
+    }
+    if (blockExplore && inExplore && !inDmOrProfileOrHome) {
+      return FEATURE_INSTAGRAM_EXPLORE
+    }
+    if (blockSuggestions && hasSuggestionFeed && inHomeFeed && !inStoriesViewer && !inExplore) {
+      return FEATURE_INSTAGRAM_SUGGESTIONS
+    }
+    return null
+  }
+
+  /**
+   * Finds the main scrollable feed container to gently bounce back up when hitting Suggested Posts.
+   */
+  fun findScrollableFeedNode(rootNode: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+    if (rootNode == null) return null
+    val rootRect = Rect()
+    rootNode.getBoundsInScreen(rootRect)
+    val minHeight = (rootRect.height() * 0.45f).toInt()
+    val nodeRect = Rect()
+
+    val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+    queue.addLast(rootNode to 0)
+    var visited = 0
+    val maxNodes = 250
+    val maxDepth = 12
+
+    while (queue.isNotEmpty() && visited < maxNodes) {
+      val (node, depth) = queue.removeFirst()
+      visited++
+      if (depth > 0 && !node.isVisibleToUser) continue
+
+      if (node.isScrollable) {
+        val cls = node.className?.toString()?.lowercase() ?: ""
+        if (cls.contains("recyclerview") || cls.contains("listview")) {
+          node.getBoundsInScreen(nodeRect)
+          if (nodeRect.height() >= minHeight) {
+            return node
+          }
+        }
+      }
+
+      if (depth < maxDepth) {
+        val count = node.childCount
+        for (i in 0 until count) {
+          val child = try {
+            node.getChild(i)
+          } catch (_: Exception) {
+            null
+          }
+          if (child != null) {
+            queue.addLast(child to (depth + 1))
+          }
+        }
+      }
+    }
+    return null
   }
 }

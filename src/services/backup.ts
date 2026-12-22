@@ -2,7 +2,12 @@ import * as DocumentPicker from 'expo-document-picker';
 import { Directory, File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import { Platform } from 'react-native';
-import { DEFAULT_SHORT_FEED_RULES } from '../constants/defaults';
+import {
+  DEFAULT_FACEBOOK_FEATURES,
+  DEFAULT_INSTAGRAM_FEATURES,
+  DEFAULT_SHORT_FEED_RULES,
+  DEFAULT_TIKTOK_FEATURES,
+} from '../constants/defaults';
 import { AccentPaletteId, ActiveTheme, isValidAccentPaletteId } from '../constants/theme';
 import {
   AppLimitGroup,
@@ -114,6 +119,7 @@ export function parseAndValidateBackup(rawJson: string): ParseBackupResult {
       color: typeof rule.color === 'string' && rule.color ? rule.color : '#0F766E',
       iconUri: typeof rule.iconUri === 'string' ? rule.iconUri : null,
       alwaysBlocked: Boolean(rule.alwaysBlocked),
+      promptOnOpen: Boolean(rule.promptOnOpen),
       dailyLimitMinutes: Math.max(0, Math.round(rule.dailyLimitMinutes)),
       sessionLimitMinutes:
         typeof rule.sessionLimitMinutes === 'number' ? Math.max(0, Math.round(rule.sessionLimitMinutes)) : 0,
@@ -148,8 +154,12 @@ export function parseAndValidateBackup(rawJson: string): ParseBackupResult {
         startMinuteOfDay: Math.max(0, Math.min(1439, Math.round(s.startMinuteOfDay))),
         endMinuteOfDay: Math.max(0, Math.min(1439, Math.round(s.endMinuteOfDay))),
         blockShortFeeds: typeof s.blockShortFeeds === 'boolean' ? s.blockShortFeeds : true,
+        blockAllApps: typeof s.blockAllApps === 'boolean' ? s.blockAllApps : undefined,
         targetPackages: Array.isArray(s.targetPackages)
           ? s.targetPackages.filter((p): p is string => typeof p === 'string')
+          : [],
+        targetWebsites: Array.isArray(s.targetWebsites)
+          ? s.targetWebsites.filter((w): w is string => typeof w === 'string')
           : [],
         isActive: typeof s.isActive === 'boolean' ? s.isActive : false,
       }))
@@ -228,14 +238,43 @@ export function parseAndValidateBackup(rawJson: string): ParseBackupResult {
       data: {
         masterEnabled:
           typeof rawData.masterEnabled === 'boolean' ? rawData.masterEnabled : true,
+        adultContentBlockEnabled: Boolean(rawData.adultContentBlockEnabled),
         appRules,
         groups,
         shortFeedRules,
+        instagramFeatures: isRecord(rawData.instagramFeatures)
+          ? {
+              blockExplore: Boolean(rawData.instagramFeatures.blockExplore),
+              blockStories: Boolean(rawData.instagramFeatures.blockStories),
+              blockSuggestions: Boolean(rawData.instagramFeatures.blockSuggestions),
+            }
+          : DEFAULT_INSTAGRAM_FEATURES,
+        facebookFeatures: isRecord(rawData.facebookFeatures)
+          ? {
+              blockStories: Boolean(rawData.facebookFeatures.blockStories),
+            }
+          : DEFAULT_FACEBOOK_FEATURES,
+        tiktokFeatures: isRecord(rawData.tiktokFeatures)
+          ? {
+              blockStories: Boolean(rawData.tiktokFeatures.blockStories),
+            }
+          : DEFAULT_TIKTOK_FEATURES,
         websiteRules: Array.isArray(rawData.websiteRules)
-          ? (rawData.websiteRules as BlockerState['websiteRules'])
+          ? (rawData.websiteRules as BlockerState['websiteRules']).map((w) => ({
+              ...w,
+              matchType:
+                w.matchType === 'exact' || w.matchType === 'starting' || w.matchType === 'domain'
+                  ? w.matchType
+                  : w.pattern?.includes('/')
+                    ? ('starting' as const)
+                    : ('domain' as const),
+            }))
           : [],
         schedules,
         dailyLogs,
+        appCategoryOverrides: isRecord(rawData.appCategoryOverrides)
+          ? (rawData.appCategoryOverrides as BlockerState['appCategoryOverrides'])
+          : {},
       },
       preferences: {
         theme,

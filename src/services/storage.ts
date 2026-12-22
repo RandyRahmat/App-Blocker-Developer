@@ -1,10 +1,13 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   DEFAULT_APP_RULES,
+  DEFAULT_FACEBOOK_FEATURES,
   DEFAULT_GROUPS,
+  DEFAULT_INSTAGRAM_FEATURES,
   DEFAULT_NOTIFICATION_SETTINGS,
   DEFAULT_SCHEDULES,
   DEFAULT_SHORT_FEED_RULES,
+  DEFAULT_TIKTOK_FEATURES,
   DEFAULT_WEBSITE_RULES,
   POPULAR_APPS_CATALOG,
 } from '../constants/defaults';
@@ -42,6 +45,7 @@ export function createDefaultBlockerState(): BlockerState {
     shortBlockedByPlatform: {},
     shortSecondsByPlatform: {},
     websiteBlockedByPattern: {},
+    featureBlockedById: {},
     interventionsCount: 0,
     focusSessionsCompleted: 0,
     focusSessionMinutes: 0,
@@ -50,9 +54,13 @@ export function createDefaultBlockerState(): BlockerState {
 
   return {
     masterEnabled: true,
+    adultContentBlockEnabled: false,
     appRules: DEFAULT_APP_RULES,
     groups: DEFAULT_GROUPS,
     shortFeedRules: DEFAULT_SHORT_FEED_RULES,
+    instagramFeatures: DEFAULT_INSTAGRAM_FEATURES,
+    facebookFeatures: DEFAULT_FACEBOOK_FEATURES,
+    tiktokFeatures: DEFAULT_TIKTOK_FEATURES,
     websiteRules: DEFAULT_WEBSITE_RULES,
     schedules: DEFAULT_SCHEDULES,
     dailyLogs: {
@@ -101,17 +109,62 @@ export async function loadBlockerState(): Promise<BlockerState> {
         : defaults.dailyLogs;
 
     const websiteRules = Array.isArray(parsed.websiteRules)
-      ? parsed.websiteRules
+      ? parsed.websiteRules.map((w) => ({
+          ...w,
+          matchType:
+            w.matchType === 'exact' || w.matchType === 'starting' || w.matchType === 'domain'
+              ? w.matchType
+              : w.pattern?.includes('/')
+                ? ('starting' as const)
+                : ('domain' as const),
+        }))
       : defaults.websiteRules;
+
+    const rawIg = parsed.instagramFeatures;
+    const instagramFeatures = {
+      blockExplore: Boolean(rawIg?.blockExplore),
+      blockStories: Boolean(rawIg?.blockStories),
+      blockSuggestions: Boolean(rawIg?.blockSuggestions),
+    };
+
+    const rawFb = parsed.facebookFeatures;
+    const facebookFeatures = {
+      blockStories: Boolean(rawFb?.blockStories),
+    };
+
+    const rawTt = parsed.tiktokFeatures;
+    const tiktokFeatures = {
+      blockStories: Boolean(rawTt?.blockStories),
+    };
+
+    const appCategoryOverrides =
+      parsed.appCategoryOverrides &&
+      typeof parsed.appCategoryOverrides === 'object' &&
+      !Array.isArray(parsed.appCategoryOverrides)
+        ? parsed.appCategoryOverrides
+        : {};
+
+    const pausedUntilMs =
+      typeof parsed.pausedUntilMs === 'number' &&
+      Number.isFinite(parsed.pausedUntilMs) &&
+      parsed.pausedUntilMs > Date.now()
+        ? parsed.pausedUntilMs
+        : 0;
 
     return {
       masterEnabled: typeof parsed.masterEnabled === 'boolean' ? parsed.masterEnabled : true,
+      pausedUntilMs,
+      adultContentBlockEnabled: Boolean(parsed.adultContentBlockEnabled),
       appRules,
       groups,
       shortFeedRules,
+      instagramFeatures,
+      facebookFeatures,
+      tiktokFeatures,
       websiteRules,
       schedules,
       dailyLogs,
+      appCategoryOverrides,
     };
   } catch {
     return createDefaultBlockerState();

@@ -2,9 +2,10 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { ComponentRef, useEffect, useMemo, useRef } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { AppBadgeIcon } from '../components/AppBadgeIcon';
+import { AdultBanBadge } from '../components/AdultBanBadge';
 import { AppLimitCard } from '../components/AppLimitCard';
 import { GroupLimitCard } from '../components/GroupLimitCard';
-import { ShortFeedShieldCard } from '../components/ShortFeedShieldCard';
+import { ShortFeedShieldList } from '../components/ShortFeedShieldList';
 import { DAY_SHORT_LABELS, ShortFeedPlatformMeta } from '../constants/defaults';
 import { ThemeColors } from '../constants/theme';
 import { useTheme } from '../context/ThemeContext';
@@ -12,12 +13,15 @@ import {
   AppLimitGroup,
   AppLimitRule,
   DailyFocusLog,
+  FacebookFeatureShields,
   FocusSchedule,
   InstalledAppInfo,
+  InstagramFeatureShields,
   RulesSectionTab,
   ShortFeedMode,
   ShortFeedPlatformId,
   ShortFeedRule,
+  TikTokFeatureShields,
   WebsiteRule,
 } from '../types/blocker';
 import { triggerSubtleFeedback } from '../utils/haptics';
@@ -30,7 +34,11 @@ interface RulesScreenProps {
   installedApps: InstalledAppInfo[];
   shortFeedPlatforms: ShortFeedPlatformMeta[];
   shortFeedRules: ShortFeedRule[];
+  instagramFeatures: InstagramFeatureShields;
+  facebookFeatures: FacebookFeatureShields;
+  tiktokFeatures: TikTokFeatureShields;
   websiteRules: WebsiteRule[];
+  adultContentBlockEnabled: boolean;
   schedules: FocusSchedule[];
   todayLog: DailyFocusLog;
   scrollToTopSignal: number;
@@ -42,9 +50,13 @@ interface RulesScreenProps {
   onEditGroup: (group: AppLimitGroup) => void;
   onToggleGroup: (group: AppLimitGroup) => void;
   onToggleShortFeed: (platformId: ShortFeedPlatformId) => void;
+  onToggleInstagramFeature: (key: keyof InstagramFeatureShields) => void;
+  onToggleFacebookFeature: (key: keyof FacebookFeatureShields) => void;
+  onToggleTikTokFeature: (key: keyof TikTokFeatureShields) => void;
   onChangeShortFeedMode: (platformId: ShortFeedPlatformId, mode: ShortFeedMode) => void;
   onChangeShortFeedAllowance: (platformId: ShortFeedPlatformId, minutes: number) => void;
   onOpenAddWebsite: () => void;
+  onToggleAdultContentBlock: () => void;
   onEditWebsite: (rule: WebsiteRule) => void;
   onToggleWebsite: (rule: WebsiteRule) => void;
   onOpenAddSchedule: () => void;
@@ -70,7 +82,11 @@ export function RulesScreen({
   installedApps,
   shortFeedPlatforms,
   shortFeedRules,
+  instagramFeatures,
+  facebookFeatures,
+  tiktokFeatures,
   websiteRules,
+  adultContentBlockEnabled,
   schedules,
   todayLog,
   scrollToTopSignal,
@@ -82,9 +98,13 @@ export function RulesScreen({
   onEditGroup,
   onToggleGroup,
   onToggleShortFeed,
+  onToggleInstagramFeature,
+  onToggleFacebookFeature,
+  onToggleTikTokFeature,
   onChangeShortFeedMode,
   onChangeShortFeedAllowance,
   onOpenAddWebsite,
+  onToggleAdultContentBlock,
   onEditWebsite,
   onToggleWebsite,
   onOpenAddSchedule,
@@ -99,11 +119,6 @@ export function RulesScreen({
     if (!scrollToTopSignal) return;
     scrollViewRef.current?.scrollTo({ y: 0, animated: true });
   }, [scrollToTopSignal]);
-
-  const shortMap = useMemo(
-    () => new Map(shortFeedRules.map((r) => [r.platformId, r])),
-    [shortFeedRules],
-  );
 
   const installedMap = useMemo(
     () => new Map(installedApps.map((a) => [a.packageName, a])),
@@ -147,23 +162,23 @@ export function RulesScreen({
       {sectionTab === 'apps' ? (
         <>
           <View style={styles.appsActionRow}>
-            <Pressable style={styles.actionTile} onPress={onOpenAddRule}>
-              <View style={styles.addIconBadge}>
-                <Ionicons name="timer-outline" size={19} color={colors.primary} />
-              </View>
-              <Text style={styles.actionTileTitle}>+ Batas Satuan</Text>
-              <Text style={styles.actionTileSub} numberOfLines={2}>
-                Jatah menit per 1 aplikasi
+            <Pressable
+              style={({ pressed }) => [styles.actionTile, pressed && styles.cardPressed]}
+              onPress={onOpenAddRule}
+            >
+              <Ionicons name="timer-outline" size={16} color={colors.primary} />
+              <Text style={styles.actionTileTitle} numberOfLines={1}>
+                + Batas Satuan
               </Text>
             </Pressable>
 
-            <Pressable style={styles.actionTile} onPress={onOpenAddGroup}>
-              <View style={styles.addIconBadge}>
-                <Ionicons name="layers-outline" size={19} color={colors.primary} />
-              </View>
-              <Text style={styles.actionTileTitle}>+ Grup Kuota</Text>
-              <Text style={styles.actionTileSub} numberOfLines={2}>
-                Gabung app berbagi 1 kuota
+            <Pressable
+              style={({ pressed }) => [styles.actionTile, pressed && styles.cardPressed]}
+              onPress={onOpenAddGroup}
+            >
+              <Ionicons name="layers-outline" size={16} color={colors.primary} />
+              <Text style={styles.actionTileTitle} numberOfLines={1}>
+                + Grup Kuota
               </Text>
             </Pressable>
           </View>
@@ -200,7 +215,8 @@ export function RulesScreen({
                   (s) =>
                     isScheduleActiveNow(s) &&
                     (s.targetPackages.includes(rule.packageName) ||
-                      (s.targetPackages.length === 0 && rule.isActive)),
+                      ((s.blockAllApps ?? (s.targetPackages.length === 0 && !(s.targetWebsites && s.targetWebsites.length > 0))) &&
+                        rule.isActive)),
                 );
                 return (
                   <AppLimitCard
@@ -231,128 +247,174 @@ export function RulesScreen({
             </Text>
           </View>
 
-          {shortFeedPlatforms.length === 0 ? (
-            <View style={styles.emptyCard}>
-              <Ionicons name="flash-off-outline" size={26} color={colors.primary} />
-              <Text style={styles.addTitle}>Belum ada aplikasi Short-Feed terinstal</Text>
-              <Text style={styles.addSub}>
-                Platform seperti Instagram, YouTube, TikTok, atau Facebook akan tampil otomatis jika terpasang di HP-mu.
-              </Text>
-            </View>
-          ) : (
-            <View style={styles.list}>
-              {shortFeedPlatforms.map((meta) => {
-                const rule = shortMap.get(meta.id) ?? {
-                  platformId: meta.id,
-                  enabled: false,
-                  mode: 'block' as const,
-                  allowanceMinutes: 10,
-                };
-                return (
-                  <ShortFeedShieldCard
-                    key={meta.id}
-                    meta={meta}
-                    rule={rule}
-                    blockedToday={todayLog.shortBlockedByPlatform[meta.id] ?? 0}
-                    watchedSecondsToday={todayLog.shortSecondsByPlatform[meta.id] ?? 0}
-                    onToggle={() => onToggleShortFeed(meta.id)}
-                    onChangeMode={(mode) => onChangeShortFeedMode(meta.id, mode)}
-                    onChangeAllowance={(min) => onChangeShortFeedAllowance(meta.id, min)}
-                  />
-                );
-              })}
-            </View>
-          )}
+          <ShortFeedShieldList
+            platforms={shortFeedPlatforms}
+            shortFeedRules={shortFeedRules}
+            instagramFeatures={instagramFeatures}
+            facebookFeatures={facebookFeatures}
+            tiktokFeatures={tiktokFeatures}
+            todayLog={todayLog}
+            onToggleShortFeed={onToggleShortFeed}
+            onChangeShortFeedMode={onChangeShortFeedMode}
+            onChangeShortFeedAllowance={onChangeShortFeedAllowance}
+            onToggleInstagramFeature={onToggleInstagramFeature}
+            onToggleFacebookFeature={onToggleFacebookFeature}
+            onToggleTikTokFeature={onToggleTikTokFeature}
+          />
         </>
       ) : null}
 
       {sectionTab === 'websites' ? (
         <>
-          <Pressable style={styles.addPrimaryCard} onPress={onOpenAddWebsite}>
-            <View style={styles.addPrimaryLeft}>
-              <View style={styles.addIconBadge}>
-                <Ionicons name="add" size={20} color={colors.primary} />
+          <Pressable
+            style={({ pressed }) => [styles.compactAddBtn, pressed && styles.cardPressed]}
+            onPress={onOpenAddWebsite}
+          >
+            <Ionicons name="globe-outline" size={16} color={colors.primary} />
+            <Text style={styles.actionTileTitle}>+ Tambah Website Diblokir</Text>
+          </Pressable>
+
+          {/* Offline Adult / NSFW Website Shield */}
+          <Pressable
+            style={({ pressed }) => [
+              styles.compactSiteCard,
+              adultContentBlockEnabled && styles.nsfwCardActive,
+              pressed && styles.cardPressed,
+            ]}
+            onPress={onToggleAdultContentBlock}
+            accessibilityRole="switch"
+            accessibilityState={{ checked: adultContentBlockEnabled }}
+            accessibilityLabel="Blokir konten dewasa NSFW"
+          >
+            <View style={styles.compactSiteLeft}>
+              <View
+                style={[
+                  styles.compactSiteBadge,
+                  adultContentBlockEnabled && styles.compactSiteBadgeActive,
+                ]}
+              >
+                <AdultBanBadge
+                  active={adultContentBlockEnabled}
+                  small
+                  inactiveHaloColor={colors.surfaceElevated}
+                />
               </View>
-              <View style={styles.addTextCol}>
-                <Text style={styles.addTitle}>Tambah Website Diblokir</Text>
-                <Text style={styles.addSub}>
-                  Blokir domain atau URL spesifik (mis. reddit.com, youtube.com/shorts)
+              <View style={styles.compactSiteTextCol}>
+                <View style={styles.compactSiteTitleRow}>
+                  <Text style={styles.compactSiteTitle}>Blokir Konten Dewasa (NSFW)</Text>
+                  {(todayLog.featureBlockedById?.adult_content ?? 0) > 0 ? (
+                    <View style={styles.featureCountPill}>
+                      <Text style={styles.featureCountText}>
+                        {todayLog.featureBlockedById?.adult_content}×
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+                <Text style={styles.nsfwSub}>
+                  Filter domain & kata kunci dewasa lokal di browser (100% offline)
                 </Text>
               </View>
             </View>
-            <Ionicons name="chevron-forward" size={18} color={colors.primary} />
+
+            <View
+              style={[
+                styles.togglePill,
+                adultContentBlockEnabled ? styles.togglePillOn : styles.togglePillOff,
+              ]}
+            >
+              <View
+                style={[
+                  styles.toggleKnob,
+                  adultContentBlockEnabled ? styles.toggleKnobOn : styles.toggleKnobOff,
+                ]}
+              />
+            </View>
           </Pressable>
 
-          <View style={styles.infoCard}>
-            <Ionicons name="globe-outline" size={18} color={colors.primary} />
-            <Text style={styles.infoCardText}>
-              Berjalan lewat inspeksi Address Bar di seluruh browser terinstal (Chrome, Brave, Vivaldi, Firefox, Zen, Helium, Titanium, Samsung, Edge, Opera, dll) — tanpa VPN sehingga tidak bentrok dengan VPN lain.
-            </Text>
-          </View>
+          {websiteRules.length > 0 ? (
+            <View style={styles.websiteListHeader}>
+              <Text style={styles.subSectionTitle}>
+                Website Diblokir ({websiteRules.filter((w) => w.isActive).length}/{websiteRules.length})
+              </Text>
+              <Text style={styles.websiteEngineNote}>Address Bar • Tanpa VPN</Text>
+            </View>
+          ) : null}
 
           {websiteRules.length === 0 ? (
             <View style={styles.emptyCard}>
-              <Ionicons name="globe-outline" size={26} color={colors.primary} />
+              <Ionicons name="globe-outline" size={24} color={colors.primary} />
               <Text style={styles.addTitle}>Belum ada website diblokir</Text>
               <Text style={styles.addSub}>
-                Tambahkan situs pengganggu fokus di atas untuk mulai menguji.
+                Tambahkan situs di atas untuk memblokir lewat Address Bar browser (tanpa VPN).
               </Text>
             </View>
           ) : (
-            <View style={styles.list}>
+            <View style={styles.compactList}>
               {websiteRules.map((rule) => {
                 const blockedCount = todayLog.websiteBlockedByPattern?.[rule.pattern] ?? 0;
+                const effectiveMatch =
+                  rule.matchType ?? (rule.pattern.includes('/') ? 'starting' : 'domain');
+                const matchLabel =
+                  effectiveMatch === 'exact'
+                    ? 'Exact'
+                    : effectiveMatch === 'starting'
+                      ? 'Starting'
+                      : 'Domain';
                 return (
                   <Pressable
                     key={rule.id}
                     style={({ pressed }) => [
-                      styles.scheduleCard,
+                      styles.compactSiteCard,
                       !rule.isActive && styles.cardMuted,
                       pressed && styles.cardPressed,
                     ]}
                     onPress={() => onEditWebsite(rule)}
                   >
-                    <View style={styles.groupHeader}>
-                      <View style={styles.groupLeft}>
-                        <View style={styles.groupBadge}>
-                          <Ionicons name="globe-outline" size={19} color={colors.primary} />
-                        </View>
-                        <View style={styles.addTextCol}>
-                          <Text style={styles.scheduleTitle} numberOfLines={1}>
-                            {rule.label}
+                    <View style={styles.compactSiteLeft}>
+                      <View style={styles.compactSiteBadge}>
+                        <Ionicons
+                          name="globe-outline"
+                          size={16}
+                          color={rule.isActive ? colors.primary : colors.textMuted}
+                        />
+                      </View>
+                      <View style={styles.compactSiteTextCol}>
+                        <View style={styles.compactSiteTitleRow}>
+                          <Text style={styles.compactSiteTitle} numberOfLines={1}>
+                            {rule.pattern}
                           </Text>
-                          <Text style={styles.scheduleTime} numberOfLines={1}>
-                            {rule.pattern}  •  {rule.scheduleOnly ? 'Saat Fokus Saja' : 'Setiap Saat'}
-                          </Text>
+                          <View style={styles.siteModePill}>
+                            <Text style={styles.siteModePillText}>{matchLabel}</Text>
+                          </View>
                           {blockedCount > 0 ? (
-                            <Text style={styles.scheduleTag}>
-                              Ditahan {blockedCount}× hari ini
-                            </Text>
+                            <View style={styles.featureCountPill}>
+                              <Text style={styles.featureCountText}>{blockedCount}×</Text>
+                            </View>
                           ) : null}
                         </View>
                       </View>
-
-                      <Pressable
-                        style={[
-                          styles.togglePill,
-                          rule.isActive ? styles.togglePillOn : styles.togglePillOff,
-                        ]}
-                        onPress={(e) => {
-                          e.stopPropagation();
-                          onToggleWebsite(rule);
-                        }}
-                        hitSlop={8}
-                        accessibilityRole="switch"
-                        accessibilityState={{ checked: rule.isActive }}
-                      >
-                        <View
-                          style={[
-                            styles.toggleKnob,
-                            rule.isActive ? styles.toggleKnobOn : styles.toggleKnobOff,
-                          ]}
-                        />
-                      </Pressable>
                     </View>
+
+                    <Pressable
+                      style={[
+                        styles.togglePill,
+                        rule.isActive ? styles.togglePillOn : styles.togglePillOff,
+                      ]}
+                      onPress={(e) => {
+                        e.stopPropagation();
+                        onToggleWebsite(rule);
+                      }}
+                      hitSlop={8}
+                      accessibilityRole="switch"
+                      accessibilityState={{ checked: rule.isActive }}
+                    >
+                      <View
+                        style={[
+                          styles.toggleKnob,
+                          rule.isActive ? styles.toggleKnobOn : styles.toggleKnobOff,
+                        ]}
+                      />
+                    </Pressable>
                   </Pressable>
                 );
               })}
@@ -432,7 +494,12 @@ export function RulesScreen({
                         <Text style={styles.scheduleTag}>
                           {sched.targetPackages.length > 0
                             ? `Blokir Mutlak • ${sched.targetPackages.length} aplikasi`
-                            : 'Semua aplikasi berbatas'}
+                            : sched.blockAllApps || !(sched.targetWebsites && sched.targetWebsites.length > 0)
+                              ? 'Semua aplikasi berbatas'
+                              : 'Khusus jadwal target'}
+                          {sched.targetWebsites && sched.targetWebsites.length > 0
+                            ? ` • ${sched.targetWebsites.length} website`
+                            : ''}
                           {sched.blockShortFeeds ? ' • Short Feeds' : ''}
                         </Text>
                         {previewApps.length > 0 ? (
@@ -563,27 +630,119 @@ const createStyles = (colors: ThemeColors) =>
     },
     appsActionRow: {
       flexDirection: 'row',
-      gap: 10,
+      gap: 8,
     },
     actionTile: {
       flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
       backgroundColor: colors.surface,
-      borderRadius: 14,
+      borderRadius: 11,
       borderWidth: 1,
       borderColor: colors.primary,
-      padding: 13,
+      paddingHorizontal: 10,
+      paddingVertical: 10,
       gap: 6,
     },
     actionTileTitle: {
+      fontSize: 12.5,
+      fontWeight: '700',
+      color: colors.primary,
+    },
+    compactAddBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: colors.surface,
+      borderRadius: 11,
+      borderWidth: 1,
+      borderColor: colors.primary,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+      gap: 7,
+    },
+    websiteListHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: 2,
+    },
+    websiteEngineNote: {
+      fontSize: 11,
+      color: colors.textMuted,
+      fontWeight: '600',
+    },
+    compactList: {
+      gap: 8,
+    },
+    compactSiteCard: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      backgroundColor: colors.surface,
+      borderRadius: 12,
+      borderWidth: 1,
+      borderColor: colors.border,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+      gap: 10,
+    },
+    compactSiteLeft: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+    },
+    compactSiteBadge: {
+      width: 32,
+      height: 32,
+      borderRadius: 9,
+      backgroundColor: colors.surfaceElevated,
+      borderWidth: 1,
+      borderColor: colors.border,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    compactSiteBadgeActive: {
+      backgroundColor: colors.primaryLight,
+      borderColor: colors.primary,
+    },
+    compactSiteTextCol: {
+      flex: 1,
+    },
+    compactSiteTitleRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      flexWrap: 'wrap',
+    },
+    nsfwCardActive: {
+      borderColor: colors.primary,
+    },
+    nsfwSub: {
+      fontSize: 11,
+      color: colors.textMuted,
+      marginTop: 1,
+    },
+    compactSiteTitle: {
+      flexShrink: 1,
       fontSize: 13.5,
       fontWeight: '700',
       color: colors.text,
-      marginTop: 2,
     },
-    actionTileSub: {
-      fontSize: 11.5,
+    siteModePill: {
+      paddingHorizontal: 6,
+      paddingVertical: 2,
+      borderRadius: 6,
+      backgroundColor: colors.surfaceElevated,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    siteModePillText: {
+      fontSize: 10,
+      fontWeight: '600',
       color: colors.textMuted,
-      lineHeight: 15,
     },
     subSection: {
       gap: 10,
@@ -711,6 +870,18 @@ const createStyles = (colors: ThemeColors) =>
       fontSize: 11,
       fontWeight: '700',
       color: colors.textMuted,
+      fontVariant: ['tabular-nums'],
+    },
+    featureCountPill: {
+      paddingHorizontal: 7,
+      paddingVertical: 2,
+      borderRadius: 999,
+      backgroundColor: colors.primaryLight,
+    },
+    featureCountText: {
+      fontSize: 10,
+      fontWeight: '700',
+      color: colors.primary,
       fontVariant: ['tabular-nums'],
     },
     scheduleTime: {

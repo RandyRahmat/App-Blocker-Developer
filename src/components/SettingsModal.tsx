@@ -32,6 +32,7 @@ import {
 import { BlockerNotificationSettings } from '../types/blocker';
 import { triggerSubtleFeedback } from '../utils/haptics';
 import { AppDialogOverlay, DialogConfig } from './AppDialog';
+import { AdultBanBadge } from './AdultBanBadge';
 import { BottomSheetModal, BottomSheetScrollView } from './BottomSheetModal';
 import { PinSetupModal, PinSetupMode } from './PinSetupModal';
 
@@ -40,12 +41,17 @@ interface SettingsModalProps {
   nativeAvailable: boolean;
   coreReady: boolean;
   missingCoreCount: number;
+  deviceAdminActive: boolean;
+  adultContentBlockEnabled: boolean;
   commitmentSettings: CommitmentLockSettings;
   hasPin: boolean;
   biometricSupport: BiometricSupportInfo;
   notificationSettings: BlockerNotificationSettings;
   statusPreviewInfo: StatusNotificationPreviewInfo;
   onOpenPermissions: () => void;
+  onToggleUninstallProtection: () => void;
+  onToggleAdultContentBlock: () => void;
+  onRepairDeviceAdmin: () => void;
   onUpdateCommitmentSettings: (
     next: CommitmentLockSettings,
     newPin?: string,
@@ -92,17 +98,79 @@ const STRICTNESS_OPTIONS: {
   },
 ];
 
+interface SettingToggleRowProps {
+  icon?: keyof typeof Ionicons.glyphMap;
+  adultBanBadge?: boolean;
+  title: string;
+  subtitle: string;
+  checked: boolean;
+  onPress: () => void;
+  accessibilityLabel?: string;
+  colors: ThemeColors;
+  styles: ReturnType<typeof createStyles>;
+}
+
+function SettingToggleRow({
+  icon,
+  adultBanBadge,
+  title,
+  subtitle,
+  checked,
+  onPress,
+  accessibilityLabel,
+  colors,
+  styles,
+}: SettingToggleRowProps) {
+  return (
+    <View style={styles.rowBetween}>
+      <View style={styles.rowLeft}>
+        <View style={[styles.iconBox, checked && styles.iconBoxActive]}>
+          {adultBanBadge ? (
+            <AdultBanBadge active={checked} />
+          ) : (
+            <Ionicons
+              name={icon ?? 'ellipse-outline'}
+              size={18}
+              color={checked ? colors.primary : colors.textMuted}
+            />
+          )}
+        </View>
+        <View style={styles.rowTextCol}>
+          <Text style={styles.rowTitle}>{title}</Text>
+          <Text style={styles.rowSub}>{subtitle}</Text>
+        </View>
+      </View>
+      <Pressable
+        style={[styles.togglePill, checked ? styles.togglePillOn : styles.togglePillOff]}
+        onPress={onPress}
+        accessibilityRole="switch"
+        accessibilityState={{ checked }}
+        accessibilityLabel={accessibilityLabel ?? title}
+      >
+        <View
+          style={[styles.toggleKnob, checked ? styles.toggleKnobOn : styles.toggleKnobOff]}
+        />
+      </Pressable>
+    </View>
+  );
+}
+
 export function SettingsModal({
   visible,
   nativeAvailable,
   coreReady,
   missingCoreCount,
+  deviceAdminActive,
+  adultContentBlockEnabled,
   commitmentSettings,
   hasPin,
   biometricSupport,
   notificationSettings,
   statusPreviewInfo,
   onOpenPermissions,
+  onToggleUninstallProtection,
+  onToggleAdultContentBlock,
+  onRepairDeviceAdmin,
   onUpdateCommitmentSettings,
   onRequestChangeStrictness,
   onUpdateNotificationSettings,
@@ -159,30 +227,6 @@ export function SettingsModal({
     }
 
     onRequestChangeStrictness(target);
-  };
-
-  const handleActivateTimeLock = (hours: number) => {
-    const until = Date.now() + hours * 3600_000;
-    setDialog({
-      title: `Aktifkan Kunci Waktu ${hours} Jam?`,
-      message:
-        `Selama ${hours} jam ke depan, aturan pemblokir & Short-Feed Shield tidak akan bisa dimatikan atau dikurangi sama sekali.\n\nYakin ingin mengunci komitmen sekarang?`,
-      tone: 'warning',
-      icon: 'lock-closed-outline',
-      buttons: [
-        { label: 'Batal', variant: 'cancel' },
-        {
-          label: 'Kunci Sekarang',
-          variant: 'primary',
-          onPress: () => {
-            void onUpdateCommitmentSettings({
-              ...commitmentSettings,
-              strictUntilTimestamp: until,
-            });
-          },
-        },
-      ],
-    });
   };
 
   const handlePinCompleted = async (newPin?: string) => {
@@ -290,9 +334,20 @@ export function SettingsModal({
     }
   };
 
-  const timeLockActive =
-    commitmentSettings.strictUntilTimestamp !== null &&
-    commitmentSettings.strictUntilTimestamp > Date.now();
+  const handleOpenPrivacyPolicy = () => {
+    setDialog({
+      title: 'Kebijakan Privasi & Data Lokal',
+      message:
+        'App Blocker dirancang 100% offline-first untuk menjaga privasi dan ketenangan fokus Anda:\n\n' +
+        '• Seluruh aturan aplikasi, jadwal fokus, situs terblokir, dan statistik durasi disimpan hanya di memori lokal perangkat.\n' +
+        '• Layanan Aksesibilitas & inspeksi Address Bar berjalan 100% lokal di perangkat tanpa pernah merekam teks ketikan, kata sandi, atau mengirim data ke server luar.\n' +
+        '• PIN komitmen keamanan disimpan di penyimpanan terenkripsi perangkat (SecureStore).\n' +
+        '• File backup .json/.csv hanya dibuat saat Anda mengekspornya sendiri.\n' +
+        '• Anda dapat menghapus seluruh data kapan saja lewat menu Reset Data.',
+      tone: 'default',
+      icon: 'shield-checkmark-outline',
+    });
+  };
 
   return (
     <BottomSheetModal
@@ -422,7 +477,7 @@ export function SettingsModal({
 
         {/* 3. Commitment & Strictness Mode */}
         <View style={styles.groupCard}>
-          <Text style={styles.groupTitle}>Mode Ketegasan & Kunci Komitmen</Text>
+          <Text style={styles.groupTitle}>Mode Ketegasan & Kunci PIN</Text>
 
           {STRICTNESS_OPTIONS.map((item) => {
             const selected = commitmentSettings.strictnessLevel === item.key;
@@ -454,75 +509,29 @@ export function SettingsModal({
 
           <View style={styles.divider} />
 
-          <View style={styles.timeLockRow}>
-            <View style={styles.rowTextCol}>
-              <Text style={styles.rowTitle}>Kunci Komitmen Waktu (Anti-Batal)</Text>
-              <Text style={styles.rowSub}>
-                {timeLockActive && commitmentSettings.strictUntilTimestamp
-                  ? `Terkunci hingga pukul ${new Date(
-                      commitmentSettings.strictUntilTimestamp,
-                    ).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}`
-                  : 'Kunci seluruh aturan aktif selama beberapa jam ke depan'}
-              </Text>
-            </View>
-            {!timeLockActive ? (
-              <View style={styles.timeLockBtns}>
-                <Pressable
-                  style={styles.smallPillBtn}
-                  onPress={() => handleActivateTimeLock(2)}
-                >
-                  <Text style={styles.smallPillBtnText}>2 Jam</Text>
-                </Pressable>
-                <Pressable
-                  style={styles.smallPillBtn}
-                  onPress={() => handleActivateTimeLock(8)}
-                >
-                  <Text style={styles.smallPillBtnText}>8 Jam</Text>
-                </Pressable>
-              </View>
-            ) : null}
-          </View>
-
-          <View style={styles.divider} />
-
           {/* App Opening PIN & Biometric Lock */}
-          <View style={styles.rowBetween}>
-            <View style={styles.rowTextCol}>
-              <Text style={styles.rowTitle}>Kunci PIN Saat Membuka App Blocker</Text>
-              <Text style={styles.rowSub}>
-                {hasPin
-                  ? 'PIN 6 digit tersimpan • Cegah perubahan aturan tanpa izin'
-                  : 'Buat PIN 6 digit untuk mengunci aplikasi ini'}
-              </Text>
-            </View>
-            <Pressable
-              style={[
-                styles.togglePill,
-                commitmentSettings.appLockEnabled
-                  ? styles.togglePillOn
-                  : styles.togglePillOff,
-              ]}
-              onPress={() => {
-                if (!hasPin) {
-                  setPinModalMode('create');
-                  return;
-                }
-                void onUpdateCommitmentSettings({
-                  ...commitmentSettings,
-                  appLockEnabled: !commitmentSettings.appLockEnabled,
-                });
-              }}
-            >
-              <View
-                style={[
-                  styles.toggleKnob,
-                  commitmentSettings.appLockEnabled
-                    ? styles.toggleKnobOn
-                    : styles.toggleKnobOff,
-                ]}
-              />
-            </Pressable>
-          </View>
+          <SettingToggleRow
+            icon="keypad-outline"
+            title="Kunci PIN Saat Membuka App Blocker"
+            subtitle={
+              hasPin
+                ? 'PIN 6 digit tersimpan • Cegah perubahan aturan tanpa izin'
+                : 'Buat PIN 6 digit untuk mengunci aplikasi ini'
+            }
+            checked={commitmentSettings.appLockEnabled}
+            onPress={() => {
+              if (!hasPin) {
+                setPinModalMode('create');
+                return;
+              }
+              void onUpdateCommitmentSettings({
+                ...commitmentSettings,
+                appLockEnabled: !commitmentSettings.appLockEnabled,
+              });
+            }}
+            colors={colors}
+            styles={styles}
+          />
 
           {hasPin ? (
             <View style={styles.pinActionsRow}>
@@ -554,87 +563,96 @@ export function SettingsModal({
                 </Pressable>
               ) : null}
 
-              {!timeLockActive ? (
-                <Pressable
-                  style={styles.dangerActionChip}
-                  onPress={() => setPinModalMode('disable')}
-                >
-                  <Text style={styles.dangerActionText}>Hapus PIN</Text>
-                </Pressable>
-              ) : null}
+              <Pressable
+                style={styles.dangerActionChip}
+                onPress={() => setPinModalMode('disable')}
+              >
+                <Text style={styles.dangerActionText}>Hapus PIN</Text>
+              </Pressable>
             </View>
           ) : null}
+
+          <View style={styles.divider} />
+
+          {/* Uninstall Protection: Device Admin + Accessibility Guard */}
+          <SettingToggleRow
+            icon="shield-outline"
+            title="Perlindungan Uninstall (Device Admin)"
+            subtitle={
+              !nativeAvailable
+                ? 'Hanya tersedia pada build APK Android'
+                : commitmentSettings.uninstallProtectionEnabled
+                  ? deviceAdminActive
+                    ? 'Aktif • Device Admin + Penjaga Pengaturan mengunci penghapusan'
+                    : 'Aktif sebagian • Aktifkan Device Admin di bawah agar OS mengunci Uninstall'
+                  : 'Kunci App Blocker agar tidak bisa dihapus atau dimatikan impulsif'
+            }
+            checked={commitmentSettings.uninstallProtectionEnabled}
+            onPress={onToggleUninstallProtection}
+            colors={colors}
+            styles={styles}
+          />
+
+          {nativeAvailable &&
+          commitmentSettings.uninstallProtectionEnabled &&
+          !deviceAdminActive ? (
+            <Pressable style={styles.secondaryActionChip} onPress={onRepairDeviceAdmin}>
+              <Ionicons name="shield-outline" size={14} color={colors.primary} />
+              <Text style={styles.secondaryActionText}>
+                Aktifkan Izin Admin Perangkat Sekarang
+              </Text>
+            </Pressable>
+          ) : null}
+
+          <View style={styles.divider} />
+
+          {/* Offline Adult / NSFW Shield */}
+          <SettingToggleRow
+            adultBanBadge
+            title="Blokir Situs & Pencarian Dewasa (NSFW)"
+            subtitle="Menahan domain & kata kunci dewasa di browser secara lokal (100% offline)"
+            checked={adultContentBlockEnabled}
+            onPress={onToggleAdultContentBlock}
+            colors={colors}
+            styles={styles}
+          />
         </View>
 
         {/* 4. Notifications & Ongoing Focus Bar */}
         <View style={styles.groupCard}>
           <Text style={styles.groupTitle}>Pengingat & Panel Notifikasi Fokus</Text>
 
-          <View style={styles.rowBetween}>
-            <View style={styles.rowTextCol}>
-              <Text style={styles.rowTitle}>Peringatan Halus Sisa 2 Menit</Text>
-              <Text style={styles.rowSub}>
-                Beri pengingat sebelum kuota waktu aplikasi habis
-              </Text>
-            </View>
-            <Pressable
-              style={[
-                styles.togglePill,
-                notificationSettings.gentleReminderEnabled
-                  ? styles.togglePillOn
-                  : styles.togglePillOff,
-              ]}
-              onPress={() =>
-                void applyNotifPatch({
-                  ...notificationSettings,
-                  gentleReminderEnabled: !notificationSettings.gentleReminderEnabled,
-                })
-              }
-            >
-              <View
-                style={[
-                  styles.toggleKnob,
-                  notificationSettings.gentleReminderEnabled
-                    ? styles.toggleKnobOn
-                    : styles.toggleKnobOff,
-                ]}
-              />
-            </Pressable>
-          </View>
+          <SettingToggleRow
+            icon="hourglass-outline"
+            title="Peringatan Halus Sisa 2 Menit"
+            subtitle="Beri pengingat sebelum kuota waktu aplikasi habis"
+            checked={notificationSettings.gentleReminderEnabled}
+            onPress={() =>
+              void applyNotifPatch({
+                ...notificationSettings,
+                gentleReminderEnabled: !notificationSettings.gentleReminderEnabled,
+              })
+            }
+            colors={colors}
+            styles={styles}
+          />
 
           <View style={styles.divider} />
 
-          <View style={styles.rowBetween}>
-            <View style={styles.rowTextCol}>
-              <Text style={styles.rowTitle}>Bar Status Fokus Selalu Ada (Android)</Text>
-              <Text style={styles.rowSub}>
-                Pantau sisa kuota & tombol pintasan + Fokus dari panel notifikasi
-              </Text>
-            </View>
-            <Pressable
-              style={[
-                styles.togglePill,
-                notificationSettings.ongoingStatusEnabled
-                  ? styles.togglePillOn
-                  : styles.togglePillOff,
-              ]}
-              onPress={() =>
-                void applyNotifPatch({
-                  ...notificationSettings,
-                  ongoingStatusEnabled: !notificationSettings.ongoingStatusEnabled,
-                })
-              }
-            >
-              <View
-                style={[
-                  styles.toggleKnob,
-                  notificationSettings.ongoingStatusEnabled
-                    ? styles.toggleKnobOn
-                    : styles.toggleKnobOff,
-                ]}
-              />
-            </Pressable>
-          </View>
+          <SettingToggleRow
+            icon="flash-outline"
+            title="Bar Status Fokus Selalu Ada (Android)"
+            subtitle="Pantau sisa kuota & tombol pintasan + Fokus dari panel notifikasi"
+            checked={notificationSettings.ongoingStatusEnabled}
+            onPress={() =>
+              void applyNotifPatch({
+                ...notificationSettings,
+                ongoingStatusEnabled: !notificationSettings.ongoingStatusEnabled,
+              })
+            }
+            colors={colors}
+            styles={styles}
+          />
 
           {notificationSettings.ongoingStatusEnabled ? (
             <View style={styles.templateBox}>
@@ -726,37 +744,20 @@ export function SettingsModal({
 
           <View style={styles.divider} />
 
-          <View style={styles.rowBetween}>
-            <View style={styles.rowTextCol}>
-              <Text style={styles.rowTitle}>Rekap Evaluasi Malam</Text>
-              <Text style={styles.rowSub}>
-                Pengingat evaluasi waktu layar setiap malam (24 jam)
-              </Text>
-            </View>
-            <Pressable
-              style={[
-                styles.togglePill,
-                notificationSettings.dailyRecapEnabled
-                  ? styles.togglePillOn
-                  : styles.togglePillOff,
-              ]}
-              onPress={() =>
-                void applyNotifPatch({
-                  ...notificationSettings,
-                  dailyRecapEnabled: !notificationSettings.dailyRecapEnabled,
-                })
-              }
-            >
-              <View
-                style={[
-                  styles.toggleKnob,
-                  notificationSettings.dailyRecapEnabled
-                    ? styles.toggleKnobOn
-                    : styles.toggleKnobOff,
-                ]}
-              />
-            </Pressable>
-          </View>
+          <SettingToggleRow
+            icon="notifications-outline"
+            title="Rekap Evaluasi Malam"
+            subtitle="Pengingat evaluasi waktu layar setiap malam (24 jam)"
+            checked={notificationSettings.dailyRecapEnabled}
+            onPress={() =>
+              void applyNotifPatch({
+                ...notificationSettings,
+                dailyRecapEnabled: !notificationSettings.dailyRecapEnabled,
+              })
+            }
+            colors={colors}
+            styles={styles}
+          />
 
           {notificationSettings.dailyRecapEnabled ? (
             <View style={styles.recapTimeRow}>
@@ -799,9 +800,33 @@ export function SettingsModal({
           ) : null}
         </View>
 
-        <Text style={styles.footerVersion}>
-          App Blocker v{appConfig.expo.version} • 100% Offline & Privat
-        </Text>
+        {/* 5. Tentang & Privasi (Money Manager Style) */}
+        <View style={styles.groupCard}>
+          <Text style={styles.groupTitle}>Tentang & Privasi</Text>
+
+          <View style={styles.aboutHeader}>
+            <View style={[styles.iconBox, { backgroundColor: colors.primaryLight }]}>
+              <Ionicons name="shield-checkmark-outline" size={18} color={colors.primary} />
+            </View>
+            <View style={styles.rowTextCol}>
+              <View style={styles.aboutTitleRow}>
+                <Text style={styles.rowTitle}>App Blocker</Text>
+                <View style={styles.versionBadge}>
+                  <Text style={styles.versionBadgeText}>v{appConfig.expo.version}</Text>
+                </View>
+              </View>
+              <Text style={styles.rowSub}>
+                100% Offline & Lokal • Semua aturan & catatan fokus hanya tersimpan di perangkat Anda
+              </Text>
+            </View>
+          </View>
+
+          <Pressable style={styles.privacyLinkRow} onPress={handleOpenPrivacyPolicy}>
+            <Ionicons name="document-lock-outline" size={16} color={colors.primary} />
+            <Text style={styles.privacyLinkText}>Kebijakan Privasi & Penyimpanan Data</Text>
+            <Ionicons name="chevron-forward" size={16} color={colors.primary} />
+          </Pressable>
+        </View>
       </BottomSheetScrollView>
     </BottomSheetModal>
   );
@@ -852,8 +877,14 @@ const createStyles = (colors: ThemeColors) =>
       height: 36,
       borderRadius: 10,
       backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.border,
       alignItems: 'center',
       justifyContent: 'center',
+    },
+    iconBoxActive: {
+      backgroundColor: colors.primaryLight,
+      borderColor: colors.primary,
     },
     rowTextCol: {
       flex: 1,
@@ -937,16 +968,6 @@ const createStyles = (colors: ThemeColors) =>
     strictOptionSelected: {
       borderColor: colors.primary,
       backgroundColor: colors.primaryLight,
-    },
-    timeLockRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      gap: 10,
-    },
-    timeLockBtns: {
-      flexDirection: 'row',
-      gap: 6,
     },
     smallPillBtn: {
       paddingHorizontal: 11,
@@ -1139,10 +1160,43 @@ const createStyles = (colors: ThemeColors) =>
       color: colors.text,
       fontVariant: ['tabular-nums'],
     },
-    footerVersion: {
-      fontSize: 11.5,
-      color: colors.textMuted,
-      textAlign: 'center',
-      marginTop: 4,
+    aboutHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+    },
+    aboutTitleRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      flexWrap: 'wrap',
+      gap: 8,
+    },
+    versionBadge: {
+      paddingHorizontal: 8,
+      paddingVertical: 2,
+      borderRadius: 999,
+      backgroundColor: colors.primaryLight,
+      borderWidth: 1,
+      borderColor: colors.primary,
+    },
+    versionBadgeText: {
+      fontSize: 11,
+      fontWeight: '700',
+      color: colors.primary,
+      fontVariant: ['tabular-nums'],
+    },
+    privacyLinkRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      paddingTop: 10,
+      borderTopWidth: 1,
+      borderTopColor: colors.border,
+    },
+    privacyLinkText: {
+      flex: 1,
+      fontSize: 12,
+      fontWeight: '700',
+      color: colors.primary,
     },
   });

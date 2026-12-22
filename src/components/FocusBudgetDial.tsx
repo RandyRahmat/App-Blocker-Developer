@@ -13,6 +13,8 @@ import {
 
 interface FocusBudgetDialProps {
   masterEnabled: boolean;
+  isShieldPaused?: boolean;
+  pauseRemainingMs?: number;
   totalBudgetMinutes: number;
   usedMinutesToday: number;
   remainingBudgetMinutes: number;
@@ -30,6 +32,8 @@ interface FocusBudgetDialProps {
 
 export function FocusBudgetDial({
   masterEnabled,
+  isShieldPaused: isShieldPausedProp,
+  pauseRemainingMs = 0,
   totalBudgetMinutes,
   usedMinutesToday,
   remainingBudgetMinutes,
@@ -47,6 +51,9 @@ export function FocusBudgetDial({
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
 
+  const isPaused = isShieldPausedProp ?? (!masterEnabled || pauseRemainingMs > 0);
+  const effectiveActive = !isPaused;
+
   const size = 188;
   const strokeWidth = 16;
   const center = size / 2;
@@ -57,8 +64,10 @@ export function FocusBudgetDial({
     totalBudgetMinutes > 0 ? Math.min(1, usedMinutesToday / totalBudgetMinutes) : 0;
   const remainingRatio = totalBudgetMinutes > 0 ? Math.max(0, 1 - usageRatio) : 1;
 
-  const dialColor = !masterEnabled
-    ? colors.neutral
+  const dialColor = isPaused
+    ? pauseRemainingMs > 0
+      ? colors.warning
+      : colors.neutral
     : quickFocus.active
       ? colors.primary
       : usageRatio >= 1
@@ -67,10 +76,12 @@ export function FocusBudgetDial({
           ? colors.warning
           : colors.primary;
 
-  const activeDash = Math.max(
-    masterEnabled && remainingRatio > 0 ? 4 : 0,
-    remainingRatio * circumference,
-  );
+  const activeDash = isPaused
+    ? circumference
+    : Math.max(
+        effectiveActive && remainingRatio > 0 ? 4 : 0,
+        remainingRatio * circumference,
+      );
 
   const strictLabel =
     strictnessLevel === 'strict'
@@ -92,28 +103,42 @@ export function FocusBudgetDial({
         <Pressable
           style={({ pressed }) => [
             styles.statusPill,
-            masterEnabled ? styles.statusPillActive : styles.statusPillPaused,
+            effectiveActive ? styles.statusPillActive : styles.statusPillPaused,
             pressed && styles.pressed,
           ]}
           onPress={onToggleMaster}
-          accessibilityRole="switch"
-          accessibilityState={{ checked: masterEnabled }}
-          accessibilityLabel={masterEnabled ? 'Perisai fokus aktif' : 'Perisai fokus dijeda'}
+          accessibilityRole="button"
+          accessibilityLabel={effectiveActive ? 'Buka Mode Pause perisai fokus' : 'Aktifkan kembali perisai fokus'}
         >
           <View
             style={[
               styles.statusDot,
-              { backgroundColor: masterEnabled ? colors.safe : colors.neutral },
+              {
+                backgroundColor: effectiveActive
+                  ? colors.safe
+                  : pauseRemainingMs > 0
+                    ? colors.warning
+                    : colors.neutral,
+              },
             ]}
           />
           <Text
             style={[
               styles.statusPillText,
-              { color: masterEnabled ? colors.text : colors.textMuted },
+              { color: effectiveActive ? colors.text : colors.warning },
             ]}
           >
-            {masterEnabled ? 'Perisai Aktif' : 'Perisai Dijeda'}
+            {effectiveActive
+              ? 'Perisai Aktif'
+              : pauseRemainingMs > 0
+                ? 'Mode Pause Aktif'
+                : 'Perisai Dijeda'}
           </Text>
+          <Ionicons
+            name={effectiveActive ? 'pause-outline' : 'play'}
+            size={13}
+            color={effectiveActive ? colors.textMuted : colors.warning}
+          />
         </Pressable>
 
         <View style={styles.strictBadge}>
@@ -150,7 +175,24 @@ export function FocusBudgetDial({
           </Svg>
 
           <View style={styles.dialCenter}>
-            {quickFocus.active && quickFocusRemainingMs > 0 ? (
+            {isPaused ? (
+              <>
+                <Text style={[styles.dialCaption, { color: colors.warning }]}>MODE PAUSE</Text>
+                <Text
+                  style={[
+                    styles.dialPrimaryValue,
+                    { color: pauseRemainingMs > 0 ? colors.warning : colors.textMuted },
+                  ]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                >
+                  {pauseRemainingMs > 0 ? formatCountdownMs(pauseRemainingMs) : 'Dijeda'}
+                </Text>
+                <Text style={styles.dialSubtext} numberOfLines={2}>
+                  Seluruh blokiran dibuka sementara
+                </Text>
+              </>
+            ) : quickFocus.active && quickFocusRemainingMs > 0 ? (
               <>
                 <Text style={styles.dialCaption}>FOKUS INSTAN</Text>
                 <Text style={[styles.dialPrimaryValue, { color: colors.primary }]}>
@@ -186,7 +228,20 @@ export function FocusBudgetDial({
         </View>
       </View>
 
-      {quickFocus.active && quickFocusRemainingMs > 0 ? (
+      {isPaused ? (
+        <Pressable
+          style={({ pressed }) => [styles.pausedBanner, pressed && styles.pressed]}
+          onPress={onToggleMaster}
+        >
+          <View style={styles.activeFocusLeft}>
+            <Ionicons name="lock-open-outline" size={16} color={colors.warning} />
+            <Text style={styles.activeFocusText} numberOfLines={1}>
+              Semua aturan, short, website, & jadwal dijeda
+            </Text>
+          </View>
+          <Text style={styles.pausedBannerLink}>Aktifkan</Text>
+        </Pressable>
+      ) : quickFocus.active && quickFocusRemainingMs > 0 ? (
         <Pressable
           style={({ pressed }) => [styles.activeFocusBanner, pressed && styles.pressed]}
           onPress={onPressQuickFocus}
@@ -292,8 +347,8 @@ const createStyles = (colors: ThemeColors) =>
       borderColor: colors.border,
     },
     statusPillPaused: {
-      backgroundColor: colors.neutralBg,
-      borderColor: colors.border,
+      backgroundColor: colors.warningBg,
+      borderColor: colors.warning,
     },
     statusDot: {
       width: 8,
@@ -385,6 +440,23 @@ const createStyles = (colors: ThemeColors) =>
       fontSize: 12,
       fontWeight: '700',
       color: colors.primary,
+    },
+    pausedBanner: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      backgroundColor: colors.warningBg,
+      borderRadius: 11,
+      borderWidth: 1,
+      borderColor: colors.warning,
+      paddingHorizontal: 12,
+      paddingVertical: 9,
+      gap: 8,
+    },
+    pausedBannerLink: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: colors.warning,
     },
     metricsRow: {
       flexDirection: 'row',

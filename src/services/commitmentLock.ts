@@ -14,14 +14,14 @@ export interface CommitmentLockSettings {
   appLockEnabled: boolean;
   biometricEnabled: boolean;
   strictnessLevel: StrictnessLevel;
-  strictUntilTimestamp: number | null;
+  uninstallProtectionEnabled: boolean;
 }
 
 export const DEFAULT_COMMITMENT_LOCK_SETTINGS: CommitmentLockSettings = {
   appLockEnabled: false,
   biometricEnabled: false,
   strictnessLevel: 'mindful',
-  strictUntilTimestamp: null,
+  uninstallProtectionEnabled: false,
 };
 
 export interface BiometricSupportInfo {
@@ -98,19 +98,12 @@ export async function loadCommitmentLockSettings(): Promise<{
         ? parsed.strictnessLevel
         : 'mindful';
 
-    const strictUntilTimestamp =
-      typeof parsed.strictUntilTimestamp === 'number' &&
-      Number.isFinite(parsed.strictUntilTimestamp) &&
-      parsed.strictUntilTimestamp > Date.now()
-        ? parsed.strictUntilTimestamp
-        : null;
-
     return {
       settings: {
         appLockEnabled: Boolean(parsed.appLockEnabled) && pinExists,
         biometricEnabled: Boolean(parsed.biometricEnabled) && pinExists,
-        strictnessLevel: strictnessLevel === 'strict' && !pinExists && !strictUntilTimestamp ? 'friction' : strictnessLevel,
-        strictUntilTimestamp,
+        strictnessLevel: strictnessLevel === 'strict' && !pinExists ? 'friction' : strictnessLevel,
+        uninstallProtectionEnabled: Boolean(parsed.uninstallProtectionEnabled),
       },
       hasPin: pinExists,
     };

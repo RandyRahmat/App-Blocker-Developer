@@ -2,10 +2,13 @@ import {
   AppLimitGroup,
   AppLimitRule,
   BlockerNotificationSettings,
+  FacebookFeatureShields,
   FocusSchedule,
   InstalledAppInfo,
+  InstagramFeatureShields,
   ShortFeedPlatformId,
   ShortFeedRule,
+  TikTokFeatureShields,
   WebsiteRule,
 } from '../types/blocker';
 
@@ -83,8 +86,8 @@ export const SHORT_FEED_PLATFORMS: ShortFeedPlatformMeta[] = [
   },
   {
     id: 'x_reels',
-    name: 'X (Twitter) Videos',
-    appName: 'X (Twitter)',
+    name: 'X Videos',
+    appName: 'X',
     iconName: 'logo-x',
     color: '#334155',
     blockedSurface: 'Tab Video & pemutar video vertikal swipe di X',
@@ -124,7 +127,7 @@ export const POPULAR_APPS_CATALOG: InstalledAppInfo[] = [
   },
   {
     packageName: 'com.twitter.android',
-    appName: 'X (Twitter)',
+    appName: 'X',
     iconName: 'logo-x',
     color: '#334155',
     categoryLabel: 'Sosial Media',
@@ -275,6 +278,20 @@ export const DEFAULT_SHORT_FEED_RULES: ShortFeedRule[] = [
   },
 ];
 
+export const DEFAULT_INSTAGRAM_FEATURES: InstagramFeatureShields = {
+  blockExplore: false,
+  blockStories: false,
+  blockSuggestions: false,
+};
+
+export const DEFAULT_FACEBOOK_FEATURES: FacebookFeatureShields = {
+  blockStories: false,
+};
+
+export const DEFAULT_TIKTOK_FEATURES: TikTokFeatureShields = {
+  blockStories: false,
+};
+
 export const DEFAULT_APP_RULES: AppLimitRule[] = [
   {
     id: 'rule-instagram',
@@ -323,14 +340,19 @@ export const DEFAULT_GROUPS: AppLimitGroup[] = [
     name: 'Sosial Media Utama',
     iconName: 'layers-outline',
     color: '#0F766E',
-    packageNames: ['com.instagram.android', 'com.ss.android.ugc.trill', 'com.twitter.android'],
+    packageNames: [
+      'com.instagram.android',
+      'com.ss.android.ugc.trill',
+      'com.twitter.android',
+      'com.facebook.katana',
+    ],
     dailyLimitMinutes: 45,
     isActive: false,
   },
 ];
 
 export const WEBSITE_SUGGESTIONS: { pattern: string; label: string }[] = [
-  { pattern: 'x.com', label: 'X (Twitter) Web' },
+  { pattern: 'x.com', label: 'X Web' },
   { pattern: 'reddit.com', label: 'Reddit' },
   { pattern: 'tiktok.com', label: 'TikTok Web' },
   { pattern: 'instagram.com/reels', label: 'Instagram Reels Web' },
@@ -343,7 +365,7 @@ export const DEFAULT_WEBSITE_RULES: WebsiteRule[] = [
   {
     id: 'web-x',
     pattern: 'x.com',
-    label: 'X (Twitter) Web',
+    label: 'X Web',
     scheduleOnly: false,
     isActive: false,
     createdAt: 1700000003000,

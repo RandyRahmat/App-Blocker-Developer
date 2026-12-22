@@ -1,6 +1,7 @@
 package expo.modules.blockerengine
 
 import android.app.AppOpsManager
+import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -69,11 +70,35 @@ class BlockerEngineModule : Module() {
         "accessibility" to isAccessibilityServiceEnabled(context),
         "overlay" to hasOverlayPermission(context),
         "notifications" to NotificationManagerCompat.from(context).areNotificationsEnabled(),
-        "batteryOptimizationIgnored" to isIgnoringBatteryOptimizations(context)
+        "batteryOptimizationIgnored" to isIgnoringBatteryOptimizations(context),
+        "deviceAdmin" to isDeviceAdminActive(context)
       )
     }
 
     AsyncFunction("openPermissionSettings") { target: String ->
+      if (target == "device_admin") {
+        val adminComponent = ComponentName(context, BlockerDeviceAdminReceiver::class.java)
+        val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+          putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminComponent)
+          putExtra(
+            DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+            context.getString(R.string.blocker_device_admin_description)
+          )
+        }
+        return@AsyncFunction try {
+          val activity = appContext.currentActivity
+          if (activity != null) {
+            activity.startActivity(intent)
+          } else {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+          }
+          true
+        } catch (_: Exception) {
+          false
+        }
+      }
+
       val intent = when (target) {
         "usage" -> Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
         "accessibility" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
@@ -120,6 +145,20 @@ class BlockerEngineModule : Module() {
       } catch (_: Exception) {
         val fallback = Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(fallback)
+        false
+      }
+    }
+
+    AsyncFunction("disableDeviceAdmin") {
+      try {
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+          ?: return@AsyncFunction false
+        val adminComponent = ComponentName(context, BlockerDeviceAdminReceiver::class.java)
+        if (dpm.isAdminActive(adminComponent)) {
+          dpm.removeActiveAdmin(adminComponent)
+        }
+        true
+      } catch (_: Exception) {
         false
       }
     }
@@ -330,6 +369,17 @@ class BlockerEngineModule : Module() {
       pm.isIgnoringBatteryOptimizations(ctx.packageName)
     } else {
       true
+    }
+  }
+
+  private fun isDeviceAdminActive(ctx: Context): Boolean {
+    return try {
+      val dpm = ctx.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+        ?: return false
+      val adminComponent = ComponentName(ctx, BlockerDeviceAdminReceiver::class.java)
+      dpm.isAdminActive(adminComponent)
+    } catch (_: Exception) {
+      false
     }
   }
 

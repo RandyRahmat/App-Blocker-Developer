@@ -23,6 +23,7 @@ const DEFAULT_PERMS: NativePermissionsStatus = {
   overlay: false,
   notifications: false,
   batteryOptimizationIgnored: false,
+  deviceAdmin: false,
 };
 
 export function useEngineHealth(): EngineHealthState {

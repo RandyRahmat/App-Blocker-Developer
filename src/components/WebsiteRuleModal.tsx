@@ -1,10 +1,9 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { WEBSITE_SUGGESTIONS } from '../constants/defaults';
 import { ThemeColors } from '../constants/theme';
 import { useTheme } from '../context/ThemeContext';
-import { NewWebsiteRuleInput, WebsiteRule } from '../types/blocker';
+import { NewWebsiteRuleInput, WebsiteMatchType, WebsiteRule } from '../types/blocker';
 import { triggerSubtleFeedback } from '../utils/haptics';
 import {
   BottomSheetModal,
@@ -20,14 +19,54 @@ interface WebsiteRuleModalProps {
   onClose: () => void;
 }
 
-function normalizePatternPreview(raw: string): string {
-  return raw
+const MATCH_OPTIONS: {
+  key: WebsiteMatchType;
+  label: string;
+  desc: string;
+  placeholder: string;
+  icon: keyof typeof Ionicons.glyphMap;
+}[] = [
+  {
+    key: 'domain',
+    label: 'Domain',
+    desc: 'Blokir seluruh domain & semua halamannya (contoh: reddit.com)',
+    placeholder: 'Contoh: reddit.com',
+    icon: 'globe-outline',
+  },
+  {
+    key: 'starting',
+    label: 'Starting URL',
+    desc: 'Blokir URL yang berawalan alamat ini (contoh: youtube.com/shorts)',
+    placeholder: 'Contoh: youtube.com/shorts',
+    icon: 'git-branch-outline',
+  },
+  {
+    key: 'exact',
+    label: 'Exact URL',
+    desc: 'Blokir hanya alamat yang persis sama (contoh: instagram.com/explore)',
+    placeholder: 'Contoh: instagram.com/explore',
+    icon: 'locate-outline',
+  },
+];
+
+function normalizePatternPreview(raw: string, matchType: WebsiteMatchType): string {
+  const noScheme = raw
     .trim()
     .toLowerCase()
     .replace(/^https?:\/\//, '')
     .replace(/^(www\.|m\.|mobile\.)/, '')
-    .replace(/[?#].*$/, '')
-    .replace(/\/+$/, '');
+    .replace(/#.*$/, '');
+
+  if (matchType === 'domain') {
+    return noScheme.split('/')[0].split('?')[0].replace(/:\d+$/, '').replace(/\.+$/, '');
+  }
+  const qIdx = noScheme.indexOf('?');
+  if (qIdx >= 0) {
+    const pathPart = noScheme.slice(0, qIdx).replace(/\/+$/, '');
+    const queryPart = noScheme.slice(qIdx);
+    return `${pathPart}${queryPart}`;
+  }
+  return noScheme.replace(/\/+$/, '');
 }
 
 export function WebsiteRuleModal({
@@ -41,32 +80,33 @@ export function WebsiteRuleModal({
   const styles = useMemo(() => createStyles(colors), [colors]);
 
   const [pattern, setPattern] = useState('');
-  const [label, setLabel] = useState('');
-  const [scheduleOnly, setScheduleOnly] = useState(false);
+  const [matchType, setMatchType] = useState<WebsiteMatchType>('domain');
 
   useEffect(() => {
     if (!visible) return;
     if (editingRule) {
       setPattern(editingRule.pattern);
-      setLabel(editingRule.label);
-      setScheduleOnly(editingRule.scheduleOnly);
+      setMatchType(
+        editingRule.matchType ?? (editingRule.pattern.includes('/') ? 'starting' : 'domain'),
+      );
       return;
     }
     setPattern('');
-    setLabel('');
-    setScheduleOnly(false);
+    setMatchType('domain');
   }, [visible, editingRule]);
 
-  const normalized = normalizePatternPreview(pattern);
+  const normalized = normalizePatternPreview(pattern, matchType);
   const canSave = normalized.includes('.') && normalized.length >= 3;
+  const activeOption = MATCH_OPTIONS.find((opt) => opt.key === matchType) ?? MATCH_OPTIONS[0];
 
   const handleSave = () => {
     if (!canSave) return;
     onSave(
       {
         pattern: normalized,
-        label: label.trim() || normalized,
-        scheduleOnly,
+        label: normalized,
+        matchType,
+        scheduleOnly: false,
         isActive: editingRule ? editingRule.isActive : true,
       },
       editingRule?.id,
@@ -79,7 +119,7 @@ export function WebsiteRuleModal({
       visible={visible}
       onClose={onClose}
       title={editingRule ? 'Edit Blokir Website' : 'Blokir Website'}
-      subtitle="Memeriksa Address Bar di semua browser terinstal (Chrome, Brave, Vivaldi, Zen, Helium, Titanium, Firefox, dll)"
+      subtitle="Blokir mutlak di semua browser terinstal (penjadwalan diatur lewat tab Jadwal)"
       icon="globe-outline"
       headerRight={
         editingRule && onDelete ? (
@@ -109,109 +149,55 @@ export function WebsiteRuleModal({
         keyboardShouldPersistTaps="handled"
       >
         <View style={styles.fieldGroup}>
-          <Text style={styles.label}>Domain atau Path URL</Text>
+          <Text style={styles.label}>Tipe Pemblokiran</Text>
+          <View style={styles.matchRow}>
+            {MATCH_OPTIONS.map((opt) => {
+              const selected = matchType === opt.key;
+              return (
+                <Pressable
+                  key={opt.key}
+                  style={[styles.matchChip, selected && styles.matchChipActive]}
+                  onPress={() => {
+                    triggerSubtleFeedback(8);
+                    setMatchType(opt.key);
+                  }}
+                >
+                  <Ionicons
+                    name={opt.icon}
+                    size={14}
+                    color={selected ? colors.primary : colors.textMuted}
+                  />
+                  <Text style={[styles.matchChipText, selected && styles.matchChipTextActive]}>
+                    {opt.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          <Text style={styles.hintText}>{activeOption.desc}</Text>
+        </View>
+
+        <View style={styles.fieldGroup}>
+          <Text style={styles.label}>Alamat Website</Text>
           <TextInput
             value={pattern}
             onChangeText={setPattern}
-            placeholder="Contoh: reddit.com atau youtube.com/shorts"
+            placeholder={activeOption.placeholder}
             placeholderTextColor={colors.textMuted}
             autoCapitalize="none"
-            autoCorrect={false}
-            keyboardType="url"
             style={styles.input}
           />
           {normalized.length > 0 ? (
             <Text style={styles.hintText}>
-              Target dicocokkan: <Text style={styles.hintBold}>{normalized}</Text>
+              Target ({activeOption.label}): <Text style={styles.hintBold}>{normalized}</Text>
             </Text>
           ) : (
             <Text style={styles.hintText}>
-              Bisa berupa domain penuh (`x.com`) atau halaman spesifik (`instagram.com/reels`).
+              {matchType === 'exact'
+                ? 'Query ?utm/... diabaikan otomatis kecuali kamu menulis tanda ? pada target.'
+                : 'Untuk blokir berdasarkan jam tertentu, pilih website ini di tab Jadwal.'}
             </Text>
           )}
-        </View>
-
-        {!editingRule ? (
-          <View style={styles.fieldGroup}>
-            <Text style={styles.label}>Saran Cepat</Text>
-            <View style={styles.chipsWrap}>
-              {WEBSITE_SUGGESTIONS.map((item) => {
-                const selected = normalized === item.pattern;
-                return (
-                  <Pressable
-                    key={item.pattern}
-                    style={[styles.presetChip, selected && styles.presetChipSelected]}
-                    onPress={() => {
-                      triggerSubtleFeedback(8);
-                      setPattern(item.pattern);
-                      setLabel(item.label);
-                    }}
-                  >
-                    <Text
-                      style={[
-                        styles.presetChipText,
-                        selected && styles.presetChipTextSelected,
-                      ]}
-                    >
-                      {item.pattern}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          </View>
-        ) : null}
-
-        <View style={styles.fieldGroup}>
-          <Text style={styles.label}>Label Tampilan (Opsional)</Text>
-          <TextInput
-            value={label}
-            onChangeText={setLabel}
-            placeholder="Contoh: Reddit / X Web"
-            placeholderTextColor={colors.textMuted}
-            style={styles.input}
-          />
-        </View>
-
-        <View style={styles.fieldGroup}>
-          <Text style={styles.label}>Kapan Website Diblokir?</Text>
-          <View style={styles.modeRow}>
-            <Pressable
-              style={[styles.modeCard, !scheduleOnly && styles.modeCardActive]}
-              onPress={() => {
-                triggerSubtleFeedback(8);
-                setScheduleOnly(false);
-              }}
-            >
-              <Ionicons
-                name="shield-checkmark-outline"
-                size={18}
-                color={!scheduleOnly ? colors.primary : colors.textMuted}
-              />
-              <Text style={[styles.modeTitle, !scheduleOnly && styles.modeTitleActive]}>
-                Setiap Saat
-              </Text>
-              <Text style={styles.modeDesc}>Selalu ditahan kapan pun dibuka</Text>
-            </Pressable>
-
-            <Pressable
-              style={[styles.modeCard, scheduleOnly && styles.modeCardActive]}
-              onPress={() => {
-                triggerSubtleFeedback(8);
-                setScheduleOnly(true);
-              }}
-            >
-              <Ionicons
-                name="flame-outline"
-                size={18}
-                color={scheduleOnly ? colors.primary : colors.textMuted}
-              />
-              <Text style={[styles.modeTitle, scheduleOnly && styles.modeTitleActive]}>
-                Saat Fokus Saja
-              </Text>
-              <Text style={styles.modeDesc}>Aktif saat Jadwal / Sesi Fokus jalan</Text>
-            </Pressable>
-          </View>
         </View>
       </BottomSheetScrollView>
     </BottomSheetModal>
@@ -240,6 +226,36 @@ const createStyles = (colors: ThemeColors) =>
       fontWeight: '700',
       color: colors.text,
     },
+    matchRow: {
+      flexDirection: 'row',
+      gap: 7,
+    },
+    matchChip: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 5,
+      paddingVertical: 9,
+      paddingHorizontal: 6,
+      borderRadius: 11,
+      backgroundColor: colors.surfaceElevated,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    matchChipActive: {
+      backgroundColor: colors.primaryLight,
+      borderColor: colors.primary,
+    },
+    matchChipText: {
+      fontSize: 11.5,
+      fontWeight: '600',
+      color: colors.textMuted,
+    },
+    matchChipTextActive: {
+      color: colors.primary,
+      fontWeight: '700',
+    },
     input: {
       backgroundColor: colors.surfaceElevated,
       borderRadius: 12,
@@ -258,62 +274,5 @@ const createStyles = (colors: ThemeColors) =>
     hintBold: {
       fontWeight: '700',
       color: colors.primary,
-    },
-    chipsWrap: {
-      flexDirection: 'row',
-      flexWrap: 'wrap',
-      gap: 7,
-    },
-    presetChip: {
-      paddingHorizontal: 11,
-      paddingVertical: 7,
-      borderRadius: 999,
-      backgroundColor: colors.surfaceElevated,
-      borderWidth: 1,
-      borderColor: colors.border,
-    },
-    presetChipSelected: {
-      backgroundColor: colors.primaryLight,
-      borderColor: colors.primary,
-    },
-    presetChipText: {
-      fontSize: 12,
-      fontWeight: '600',
-      color: colors.textMuted,
-    },
-    presetChipTextSelected: {
-      color: colors.primary,
-      fontWeight: '700',
-    },
-    modeRow: {
-      flexDirection: 'row',
-      gap: 10,
-    },
-    modeCard: {
-      flex: 1,
-      backgroundColor: colors.surfaceElevated,
-      borderRadius: 13,
-      borderWidth: 1,
-      borderColor: colors.border,
-      padding: 12,
-      gap: 5,
-    },
-    modeCardActive: {
-      backgroundColor: colors.primaryLight,
-      borderColor: colors.primary,
-    },
-    modeTitle: {
-      fontSize: 13,
-      fontWeight: '700',
-      color: colors.text,
-      marginTop: 2,
-    },
-    modeTitleActive: {
-      color: colors.primary,
-    },
-    modeDesc: {
-      fontSize: 11,
-      color: colors.textMuted,
-      lineHeight: 15,
     },
   });

@@ -27,8 +27,26 @@ class FocusAccessibilityService : AccessibilityService() {
   private var currentSessionSeconds = 0
   private var warned2MinForPkg: String? = null
   private var warned30SecForPkg: String? = null
+  private var warnedPrompt30SecForPkg: String? = null
+  private var lastAutoExitPkg: String? = null
+  private var lastAutoExitAtMs = 0L
+  private var lastUninstallBlockAtMs = 0L
+
+  private val uninstallGuardPackages = setOf(
+    "com.android.settings",
+    "com.miui.securitycenter",
+    "com.google.android.packageinstaller",
+    "com.android.packageinstaller",
+    "com.samsung.android.packageinstaller",
+    "com.oplus.appdetail",
+    "com.coloros.safecenter",
+    "com.iqoo.secure"
+  )
   private var lastShortInspectAtMs = 0L
   private var lastShortBackActionAtMs = 0L
+  private var lastSuggestionBounceAtMs = 0L
+  private var suggestionBounceStreak = 0
+  private var lastSuggestionWindowAtMs = 0L
   private var lastWebsiteInspectAtMs = 0L
   private var lastWebsiteBlockAtMs = 0L
   private var lastShieldLaunchAtMs = 0L
@@ -72,7 +90,7 @@ class FocusAccessibilityService : AccessibilityService() {
       }
 
       val cfg = BlockerConfigStore.getConfig(this@FocusAccessibilityService)
-      if (!cfg.masterEnabled) {
+      if (!BlockerConfigStore.isShieldActive(cfg)) {
         tickerRunning = false
         return
       }
@@ -125,10 +143,22 @@ class FocusAccessibilityService : AccessibilityService() {
     if (pkg.isBlank()) return
 
     val cfg = BlockerConfigStore.getConfig(this)
-    if (!cfg.masterEnabled) {
+
+    if (cfg.uninstallProtectionEnabled && pkg in uninstallGuardPackages) {
+      inspectUninstallTampering(pkg, cfg, ev.source)
+    }
+
+    if (!BlockerConfigStore.isShieldActive(cfg)) {
       stopSessionTicker()
       cancelPendingShortInspect()
       cancelPendingShortVerify()
+      activeForegroundPackage = null
+      activeShortFeedPlatform = null
+      currentSessionSeconds = 0
+      return
+    }
+
+    if (pkg == lastAutoExitPkg && System.currentTimeMillis() - lastAutoExitAtMs < 1800L) {
       return
     }
 
@@ -169,17 +199,37 @@ class FocusAccessibilityService : AccessibilityService() {
       }
     }
 
-    // Scoped Short-Feed Inspection (runs ONLY on Instagram, YouTube, TikTok, Facebook)
+    // Scoped Short-Feed & Granular Social Feature Surface Inspection
     val candidatePlatform = ShortFeedDetector.resolveTargetPlatformForPackage(pkg)
-    if (candidatePlatform != null) {
+    val isIgWithFeatures = ShortFeedDetector.isInstagramPackage(pkg) &&
+      (cfg.instagramFeatures.blockExplore ||
+        cfg.instagramFeatures.blockStories ||
+        cfg.instagramFeatures.blockSuggestions)
+    val isFbWithFeatures = ShortFeedDetector.isFacebookPackage(pkg) &&
+      cfg.facebookFeatures.blockStories
+    val isTtWithFeatures = ShortFeedDetector.isTikTokPackage(pkg) &&
+      cfg.tiktokFeatures.blockStories
+
+    if (candidatePlatform != null || isIgWithFeatures || isFbWithFeatures || isTtWithFeatures) {
       val now = System.currentTimeMillis()
       val elapsed = now - lastShortInspectAtMs
       if (elapsed >= 180L) {
         lastShortInspectAtMs = now
         cancelPendingShortInspect()
-        inspectShortFeedForPackage(pkg, candidatePlatform, cfg, ev.source)
+        if (candidatePlatform != null) {
+          inspectShortFeedForPackage(pkg, candidatePlatform, cfg, ev.source)
+        }
+        if (isIgWithFeatures && activeForegroundPackage == pkg) {
+          inspectInstagramFeatures(pkg, cfg, ev.source)
+        }
+        if (isFbWithFeatures && activeForegroundPackage == pkg) {
+          inspectFacebookFeatures(pkg, cfg, ev.source)
+        }
+        if (isTtWithFeatures && activeForegroundPackage == pkg) {
+          inspectTikTokFeatures(pkg, cfg, ev.source)
+        }
       } else {
-        scheduleTrailingShortInspect(pkg, candidatePlatform, (180L - elapsed).coerceAtLeast(40L))
+        scheduleTrailingShortInspect(pkg, candidatePlatform ?: ShortFeedDetector.PLATFORM_INSTAGRAM_REELS, (180L - elapsed).coerceAtLeast(40L))
       }
     }
 
@@ -207,8 +257,12 @@ class FocusAccessibilityService : AccessibilityService() {
     currentSessionSeconds = 0
     warned2MinForPkg = null
     warned30SecForPkg = null
+    val effectiveNewOpen = countAsNewOpen && !consumeIntendedPromptAccepted(pkg)
+    if (effectiveNewOpen) {
+      warnedPrompt30SecForPkg = null
+    }
 
-    val opensToday = if (countAsNewOpen) {
+    val opensToday = if (effectiveNewOpen) {
       BlockerConfigStore.incrementOpenCount(this, pkg)
     } else {
       BlockerConfigStore.getOpenCount(this, pkg)
@@ -219,7 +273,7 @@ class FocusAccessibilityService : AccessibilityService() {
       pkg,
       usedSec,
       cfg,
-      isNewOpen = countAsNewOpen,
+      isNewOpen = effectiveNewOpen,
       knownOpenCount = opensToday
     )
     if (blockedImmediately) {
@@ -251,9 +305,32 @@ class FocusAccessibilityService : AccessibilityService() {
       pendingShortInspectRunnable = null
       if (activeForegroundPackage != null && activeForegroundPackage != pkg) return@Runnable
       val latestCfg = BlockerConfigStore.getConfig(this)
-      if (!latestCfg.masterEnabled) return@Runnable
+      if (!BlockerConfigStore.isShieldActive(latestCfg)) return@Runnable
       lastShortInspectAtMs = System.currentTimeMillis()
       inspectShortFeedForPackage(pkg, candidatePlatform, latestCfg, null)
+      if (
+        ShortFeedDetector.isInstagramPackage(pkg) &&
+        activeForegroundPackage == pkg &&
+        (latestCfg.instagramFeatures.blockExplore ||
+          latestCfg.instagramFeatures.blockStories ||
+          latestCfg.instagramFeatures.blockSuggestions)
+      ) {
+        inspectInstagramFeatures(pkg, latestCfg, null)
+      }
+      if (
+        ShortFeedDetector.isFacebookPackage(pkg) &&
+        activeForegroundPackage == pkg &&
+        latestCfg.facebookFeatures.blockStories
+      ) {
+        inspectFacebookFeatures(pkg, latestCfg, null)
+      }
+      if (
+        ShortFeedDetector.isTikTokPackage(pkg) &&
+        activeForegroundPackage == pkg &&
+        latestCfg.tiktokFeatures.blockStories
+      ) {
+        inspectTikTokFeatures(pkg, latestCfg, null)
+      }
     }
     pendingShortInspectRunnable = runnable
     handler.postDelayed(runnable, delayMs)
@@ -302,25 +379,49 @@ class FocusAccessibilityService : AccessibilityService() {
     val hasActiveSchedule = activeSchedules.isNotEmpty()
     val activeScheduleBlocksShorts = activeSchedules.any { it.blockShortFeeds }
     val quickFocusActive = cfg.quickFocusUntilMs > System.currentTimeMillis()
-    val hasActiveWebsiteRules = cfg.websiteRules.any {
-      it.isActive && (!it.scheduleOnly || quickFocusActive || hasActiveSchedule)
-    }
+    val hasActiveScheduledWebsites = activeSchedules.any { it.targetWebsites.isNotEmpty() }
+    val hasActiveWebsiteRules =
+      hasActiveScheduledWebsites ||
+        cfg.websiteRules.any {
+          it.isActive && (!it.scheduleOnly || quickFocusActive || hasActiveSchedule)
+        }
     val hasActiveBrowserShortShield =
       quickFocusActive ||
         activeScheduleBlocksShorts ||
         cfg.shortFeedRules.values.any { it.enabled && it.mode == "block" }
 
-    if (!hasActiveWebsiteRules && !hasActiveBrowserShortShield) return
+    if (!hasActiveWebsiteRules && !hasActiveBrowserShortShield && !cfg.adultContentBlockEnabled) return
 
     val windowRoot = resolveWindowRootForPackage(pkg, eventSource)
     val loadedUrl = WebsiteBlockerDetector.extractAddressBarUrl(pkg, windowRoot) ?: return
     val now = System.currentTimeMillis()
 
+    // 0. Check Offline Adult / NSFW Shield
+    if (cfg.adultContentBlockEnabled && WebsiteBlockerDetector.isAdultUrl(loadedUrl)) {
+      if (now - lastWebsiteBlockAtMs < 1100L) return
+      lastWebsiteBlockAtMs = now
+
+      val blockedCount = BlockerConfigStore.incrementFeatureBlocked(
+        this,
+        WebsiteBlockerDetector.FEATURE_ADULT_CONTENT
+      )
+      performGlobalAction(GLOBAL_ACTION_BACK)
+      launchShield(
+        pkg = pkg,
+        appName = "Perisai Konten Dewasa",
+        reasonTitle = "Konten Dewasa Diblokir",
+        reasonSubtitle = "Akses ke situs atau pencarian bernuansa dewasa ditahan secara otomatis (100% offline).",
+        statsText = "Ditahan ${blockedCount}× hari ini",
+        allowExtension = false
+      )
+      return
+    }
+
     // 1. Check explicit user Website Rules first
     val matchedRule = cfg.websiteRules.firstOrNull { rule ->
       rule.isActive &&
         (!rule.scheduleOnly || quickFocusActive || hasActiveSchedule) &&
-        WebsiteBlockerDetector.matchesPattern(loadedUrl, rule.pattern)
+        WebsiteBlockerDetector.matchesPattern(loadedUrl, rule.pattern, rule.matchType)
     }
 
     if (matchedRule != null) {
@@ -338,6 +439,32 @@ class FocusAccessibilityService : AccessibilityService() {
         allowExtension = false
       )
       return
+    }
+
+    // 1b. Check websites scheduled in active Focus Schedules (inherits matchType from saved websiteRules)
+    for (sched in activeSchedules) {
+      val matchedPattern = sched.targetWebsites.firstOrNull { pattern ->
+        val matchType =
+          cfg.websiteRules.firstOrNull { it.pattern == pattern }?.matchType
+            ?: if (pattern.contains("/")) "starting" else "domain"
+        WebsiteBlockerDetector.matchesPattern(loadedUrl, pattern, matchType)
+      }
+      if (matchedPattern != null) {
+        if (now - lastWebsiteBlockAtMs < 1100L) return
+        lastWebsiteBlockAtMs = now
+
+        val blockedCount = BlockerConfigStore.incrementWebsiteBlocked(this, matchedPattern)
+        performGlobalAction(GLOBAL_ACTION_BACK)
+        launchShield(
+          pkg = pkg,
+          appName = matchedPattern,
+          reasonTitle = "Jadwal Fokus: ${sched.title}",
+          reasonSubtitle = "Akses ke $matchedPattern diblokir selama jadwal berlangsung.",
+          statsText = "Ditahan ${blockedCount}× hari ini",
+          allowExtension = false
+        )
+        return
+      }
     }
 
     // 2. Prevent Short-Feed bypass inside mobile browsers
@@ -408,6 +535,172 @@ class FocusAccessibilityService : AccessibilityService() {
     }
   }
 
+  private fun inspectInstagramFeatures(
+    pkg: String,
+    cfg: EngineConfigNative,
+    eventSource: AccessibilityNodeInfo?
+  ) {
+    val ig = cfg.instagramFeatures
+    if (!ig.blockExplore && !ig.blockStories && !ig.blockSuggestions) return
+
+    val windowRoot = resolveWindowRootForPackage(pkg, eventSource) ?: return
+    val detectedFeature = ShortFeedDetector.detectInstagramFeature(
+      packageName = pkg,
+      rootNode = windowRoot,
+      blockExplore = ig.blockExplore,
+      blockStories = ig.blockStories,
+      blockSuggestions = ig.blockSuggestions
+    ) ?: return
+
+    val now = System.currentTimeMillis()
+
+    when (detectedFeature) {
+      ShortFeedDetector.FEATURE_INSTAGRAM_EXPLORE -> {
+        if (now - lastShortBackActionAtMs < 900L) return
+        lastShortBackActionAtMs = now
+        val count = BlockerConfigStore.incrementFeatureBlocked(this, detectedFeature)
+        val homeTab = ShortFeedDetector.findSafeHomeTabNode(pkg, windowRoot)
+        if (homeTab?.performAction(AccessibilityNodeInfo.ACTION_CLICK) != true) {
+          performGlobalAction(GLOBAL_ACTION_BACK)
+        }
+        val body = "Explore & Search Instagram ditutup otomatis agar fokusmu terjaga (${count}× hari ini)."
+        Toast.makeText(
+          this,
+          "Explore & Search Instagram ditahan (${count}× hari ini)",
+          Toast.LENGTH_SHORT
+        ).show()
+        FocusNotificationHelper.showSurfaceBlockedAlert(
+          context = this,
+          surfaceKey = detectedFeature,
+          title = "Explore Instagram Ditahan",
+          body = body,
+          accentColor = cfg.accentColor
+        )
+      }
+
+      ShortFeedDetector.FEATURE_INSTAGRAM_STORIES -> {
+        if (now - lastShortBackActionAtMs < 900L) return
+        lastShortBackActionAtMs = now
+        val count = BlockerConfigStore.incrementFeatureBlocked(this, detectedFeature)
+        performGlobalAction(GLOBAL_ACTION_BACK)
+        val body = "Story ditutup otomatis oleh Perisai Fokus (${count}× hari ini)."
+        Toast.makeText(
+          this,
+          "Instagram Stories ditahan (${count}× hari ini)",
+          Toast.LENGTH_SHORT
+        ).show()
+        FocusNotificationHelper.showSurfaceBlockedAlert(
+          context = this,
+          surfaceKey = detectedFeature,
+          title = "Instagram Stories Ditahan",
+          body = body,
+          accentColor = cfg.accentColor
+        )
+      }
+
+      ShortFeedDetector.FEATURE_INSTAGRAM_SUGGESTIONS -> {
+        if (now - lastSuggestionBounceAtMs < 1400L) return
+        lastSuggestionBounceAtMs = now
+
+        if (now - lastSuggestionWindowAtMs <= 12_000L) {
+          suggestionBounceStreak += 1
+        } else {
+          suggestionBounceStreak = 1
+        }
+        lastSuggestionWindowAtMs = now
+
+        val count = BlockerConfigStore.incrementFeatureBlocked(this, detectedFeature)
+        if (suggestionBounceStreak >= 3) {
+          suggestionBounceStreak = 0
+          launchShield(
+            pkg = pkg,
+            appName = "Instagram Feed Saran",
+            reasonTitle = "Feed Saran Algoritma Dibatasi",
+            reasonSubtitle = "Kamu sudah mencapai konten saran baru di luar akun yang kamu ikuti.",
+            statsText = "Ditahan ${count}× hari ini",
+            allowExtension = false
+          )
+          return
+        }
+
+        val feedNode = ShortFeedDetector.findScrollableFeedNode(windowRoot)
+        val scrolledUp = feedNode?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) == true
+        if (!scrolledUp) {
+          val homeTab = ShortFeedDetector.findSafeHomeTabNode(pkg, windowRoot)
+          homeTab?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }
+        Toast.makeText(
+          this,
+          "Saran feed baru ditahan • Fokus tetap terjaga",
+          Toast.LENGTH_SHORT
+        ).show()
+        FocusNotificationHelper.showSurfaceBlockedAlert(
+          context = this,
+          surfaceKey = detectedFeature,
+          title = "Saran Feed Baru Ditahan",
+          body = "Feed digulir kembali agar kamu tidak terjebak rekomendasi algoritma (${count}× hari ini).",
+          accentColor = cfg.accentColor
+        )
+      }
+    }
+  }
+
+  private fun inspectFacebookFeatures(
+    pkg: String,
+    cfg: EngineConfigNative,
+    eventSource: AccessibilityNodeInfo?
+  ) {
+    if (!cfg.facebookFeatures.blockStories) return
+    val windowRoot = resolveWindowRootForPackage(pkg, eventSource) ?: return
+    if (!ShortFeedDetector.detectFacebookStory(pkg, windowRoot)) return
+
+    val now = System.currentTimeMillis()
+    if (now - lastShortBackActionAtMs < 900L) return
+    lastShortBackActionAtMs = now
+    val count = BlockerConfigStore.incrementFeatureBlocked(this, ShortFeedDetector.FEATURE_FACEBOOK_STORIES)
+    performGlobalAction(GLOBAL_ACTION_BACK)
+    Toast.makeText(
+      this,
+      "Facebook Stories ditahan (${count}× hari ini)",
+      Toast.LENGTH_SHORT
+    ).show()
+    FocusNotificationHelper.showSurfaceBlockedAlert(
+      context = this,
+      surfaceKey = ShortFeedDetector.FEATURE_FACEBOOK_STORIES,
+      title = "Facebook Stories Ditahan",
+      body = "Story ditutup otomatis oleh Perisai Fokus (${count}× hari ini).",
+      accentColor = cfg.accentColor
+    )
+  }
+
+  private fun inspectTikTokFeatures(
+    pkg: String,
+    cfg: EngineConfigNative,
+    eventSource: AccessibilityNodeInfo?
+  ) {
+    if (!cfg.tiktokFeatures.blockStories) return
+    val windowRoot = resolveWindowRootForPackage(pkg, eventSource) ?: return
+    if (!ShortFeedDetector.detectTikTokStory(pkg, windowRoot)) return
+
+    val now = System.currentTimeMillis()
+    if (now - lastShortBackActionAtMs < 900L) return
+    lastShortBackActionAtMs = now
+    val count = BlockerConfigStore.incrementFeatureBlocked(this, ShortFeedDetector.FEATURE_TIKTOK_STORIES)
+    performGlobalAction(GLOBAL_ACTION_BACK)
+    Toast.makeText(
+      this,
+      "TikTok Stories ditahan (${count}× hari ini)",
+      Toast.LENGTH_SHORT
+    ).show()
+    FocusNotificationHelper.showSurfaceBlockedAlert(
+      context = this,
+      surfaceKey = ShortFeedDetector.FEATURE_TIKTOK_STORIES,
+      title = "TikTok Stories Ditahan",
+      body = "Story ditutup otomatis oleh Perisai Fokus (${count}× hari ini).",
+      accentColor = cfg.accentColor
+    )
+  }
+
   private fun shortFeedLabel(platformId: String): String {
     return when (platformId) {
       ShortFeedDetector.PLATFORM_INSTAGRAM_REELS -> "Instagram Reels"
@@ -415,7 +708,7 @@ class FocusAccessibilityService : AccessibilityService() {
       ShortFeedDetector.PLATFORM_FACEBOOK_REELS -> "Facebook Reels"
       ShortFeedDetector.PLATFORM_TIKTOK -> "TikTok Short Feed"
       ShortFeedDetector.PLATFORM_DOUYIN -> "Douyin Short Feed"
-      ShortFeedDetector.PLATFORM_X_REELS -> "X (Twitter) Videos"
+      ShortFeedDetector.PLATFORM_X_REELS -> "X Videos"
       else -> "Short Feed"
     }
   }
@@ -463,6 +756,19 @@ class FocusAccessibilityService : AccessibilityService() {
     }
     Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
+    val notifBody = if (isAllowanceExhausted) {
+      "Kuota $label hari ini habis, dialihkan keluar otomatis (${blockedCount}× hari ini)."
+    } else {
+      "$label ditutup otomatis oleh App Blocker agar fokusmu terjaga (${blockedCount}× hari ini)."
+    }
+    FocusNotificationHelper.showSurfaceBlockedAlert(
+      context = this,
+      surfaceKey = platformId,
+      title = "$label Ditahan",
+      body = notifBody,
+      accentColor = cfg.accentColor
+    )
+
     scheduleShortFeedExitVerification(pkg, platformId, isAllowanceExhausted, blockedCount)
   }
 
@@ -476,7 +782,7 @@ class FocusAccessibilityService : AccessibilityService() {
     val runnable = Runnable {
       pendingShortVerifyRunnable = null
       val latestCfg = BlockerConfigStore.getConfig(this)
-      if (!latestCfg.masterEnabled) return@Runnable
+      if (!BlockerConfigStore.isShieldActive(latestCfg)) return@Runnable
       val activeWinPkg = rootInActiveWindow?.packageName?.toString()
       if (activeWinPkg != null && activeWinPkg != pkg) return@Runnable
 
@@ -540,7 +846,7 @@ class FocusAccessibilityService : AccessibilityService() {
     // 2. Scheduled Focus Windows (supports multiple overlapping schedules & explicit app targets)
     for (activeSched in findActiveSchedules(cfg)) {
       val targeted =
-        (activeSched.targetPackages.isEmpty() && rule != null) ||
+        (activeSched.blockAllApps && rule != null) ||
           pkg in activeSched.targetPackages
       if (targeted) {
         launchShield(
@@ -685,7 +991,113 @@ class FocusAccessibilityService : AccessibilityService() {
       return true
     }
 
+    // 8. Mindful Launch Prompt ("Tanya Durasi Sebelum Masuk") + Auto-Exit & Push Notification
+    if (!rule.alwaysBlocked && rule.promptOnOpen && !tempExtensionActive) {
+      val intendedUntil = BlockerConfigStore.getIntendedSessionUntilMs(this, pkg)
+      if (intendedUntil > 0L && now >= intendedUntil) {
+        val chosenMin = BlockerConfigStore.getIntendedSessionMinutes(this, pkg).coerceAtLeast(1)
+        BlockerConfigStore.clearIntendedSessionPass(this, pkg)
+        if (!isNewOpen) {
+          FocusNotificationHelper.showSessionExpiredAlert(
+            context = this,
+            packageName = pkg,
+            appName = appLabel,
+            chosenMinutes = chosenMin,
+            accentColor = cfg.accentColor
+          )
+          BlockerConfigStore.incrementInterventions(this)
+          lastAutoExitPkg = pkg
+          lastAutoExitAtMs = now
+          stopSessionTicker()
+          cancelPendingShortInspect()
+          cancelPendingShortVerify()
+          activeForegroundPackage = null
+          activeShortFeedPlatform = null
+          currentSessionSeconds = 0
+          performGlobalAction(GLOBAL_ACTION_HOME)
+          return true
+        }
+        launchDurationPrompt(pkg, appLabel, usedSeconds, rule, cfg, extensionMin)
+        return true
+      } else if (intendedUntil <= 0L) {
+        launchDurationPrompt(pkg, appLabel, usedSeconds, rule, cfg, extensionMin)
+        return true
+      } else if (cfg.gentleReminderEnabled) {
+        val remSec = (intendedUntil - now) / 1000L
+        if (remSec in 28L..30L && warnedPrompt30SecForPkg != pkg) {
+          warnedPrompt30SecForPkg = pkg
+          Toast.makeText(
+            this,
+            "⏳ Sisa 30 detik sebelum $appLabel otomatis keluar",
+            Toast.LENGTH_SHORT
+          ).show()
+        }
+      }
+    }
+
     return false
+  }
+
+  private fun launchDurationPrompt(
+    pkg: String,
+    appName: String,
+    usedSeconds: Int,
+    rule: AppLimitRuleNative,
+    cfg: EngineConfigNative,
+    extensionMin: Int
+  ) {
+    val now = System.currentTimeMillis()
+    if (now - lastShieldLaunchAtMs < 800L) return
+    lastShieldLaunchAtMs = now
+    stopSessionTicker()
+    cancelPendingShortInspect()
+    cancelPendingShortVerify()
+    activeForegroundPackage = null
+    activeShortFeedPlatform = null
+    currentSessionSeconds = 0
+
+    // Respect all tighter limits: individual daily quota, shared group quota, and per-open session limit.
+    var maxPromptMin = 60
+    var tightestQuotaMin: Int? = null
+
+    if (rule.dailyLimitMinutes > 0) {
+      val remDailySec = ((rule.dailyLimitMinutes + extensionMin) * 60 - usedSeconds).coerceAtLeast(1)
+      val remDailyMin = ((remDailySec + 59) / 60).coerceAtLeast(1)
+      maxPromptMin = maxPromptMin.coerceAtMost(remDailyMin)
+      tightestQuotaMin = remDailySec / 60
+    }
+
+    for (activeGroup in cfg.groups) {
+      if (!activeGroup.isActive || pkg !in activeGroup.packageNames) continue
+      val groupUsedSec = BlockerConfigStore.getGroupUsageSeconds(this, activeGroup.packageNames)
+      val groupRemSec = ((activeGroup.dailyLimitMinutes + extensionMin) * 60 - groupUsedSec).coerceAtLeast(1)
+      val groupRemMin = ((groupRemSec + 59) / 60).coerceAtLeast(1)
+      maxPromptMin = maxPromptMin.coerceAtMost(groupRemMin)
+      val floorMin = groupRemSec / 60
+      tightestQuotaMin = if (tightestQuotaMin == null) floorMin else minOf(tightestQuotaMin, floorMin)
+    }
+
+    if (rule.sessionLimitMinutes > 0) {
+      maxPromptMin = maxPromptMin.coerceAtMost(rule.sessionLimitMinutes)
+    }
+    maxPromptMin = maxPromptMin.coerceIn(1, 60)
+
+    val defaultPromptMin = 5.coerceAtMost(maxPromptMin)
+    val statsText = if (tightestQuotaMin != null) {
+      val remLabel = if (tightestQuotaMin <= 0) "< 1" else "$tightestQuotaMin"
+      "Terpakai ${usedSeconds / 60} mnt • Sisa kuota hari ini: $remLabel mnt"
+    } else {
+      "Terpakai ${usedSeconds / 60} mnt hari ini"
+    }
+
+    CalmShieldActivity.launchDurationPrompt(
+      context = this,
+      packageName = pkg,
+      appName = appName,
+      statsText = statsText,
+      maxMinutes = maxPromptMin,
+      defaultMinutes = defaultPromptMin
+    )
   }
 
   private fun launchShield(
@@ -714,6 +1126,108 @@ class FocusAccessibilityService : AccessibilityService() {
       reasonSubtitle = reasonSubtitle,
       statsText = statsText,
       allowExtension = allowExtension
+    )
+  }
+
+  private fun inspectUninstallTampering(
+    pkg: String,
+    cfg: EngineConfigNative,
+    eventSource: AccessibilityNodeInfo?
+  ) {
+    val windowRoot = resolveWindowRootForPackage(pkg, eventSource) ?: return
+    val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+    queue.addLast(windowRoot to 0)
+    var visited = 0
+    val maxNodes = 480
+    val maxDepth = 18
+
+    var mentionsAppBlocker = false
+    var hasDangerCue = false
+    var isActivationDialog = false
+
+    while (queue.isNotEmpty() && visited < maxNodes) {
+      val (node, depth) = queue.removeFirst()
+      visited++
+      if (depth > 0 && !node.isVisibleToUser) continue
+
+      val text = node.text?.toString()?.trim()?.lowercase() ?: ""
+      val desc = node.contentDescription?.toString()?.trim()?.lowercase() ?: ""
+      val combined = when {
+        text.isNotEmpty() && desc.isNotEmpty() -> "$text $desc"
+        text.isNotEmpty() -> text
+        else -> desc
+      }
+
+      if (combined.isNotEmpty()) {
+        if (
+          combined.contains("app blocker") ||
+          combined.contains("perisai fokus & short feed") ||
+          combined.contains("perlindungan uninstall") ||
+          combined.contains("com.waferdev.appblocker")
+        ) {
+          mentionsAppBlocker = true
+        }
+
+        if (
+          (combined.contains("activate this device admin") ||
+            combined.contains("aktifkan aplikasi admin")) &&
+          !combined.contains("deactivate") &&
+          !combined.contains("nonaktifkan")
+        ) {
+          isActivationDialog = true
+        }
+
+        if (
+          combined.contains("uninstall") ||
+          combined.contains("copot") ||
+          combined.contains("hapus instalasi") ||
+          combined.contains("hapus aplikasi") ||
+          combined.contains("paksa berhenti") ||
+          combined.contains("force stop") ||
+          combined.contains("deactivate") ||
+          combined.contains("nonaktifkan") ||
+          combined.contains("remove active admin") ||
+          combined.contains("hapus admin") ||
+          combined == "matikan" ||
+          combined == "turn off" ||
+          combined == "hentikan" ||
+          combined == "stop" ||
+          combined.startsWith("stop app") ||
+          combined.startsWith("hentikan app")
+        ) {
+          hasDangerCue = true
+        }
+      }
+
+      if (depth < maxDepth) {
+        val count = node.childCount
+        for (i in 0 until count) {
+          val child = try {
+            node.getChild(i)
+          } catch (_: Exception) {
+            null
+          }
+          if (child != null) {
+            queue.addLast(child to (depth + 1))
+          }
+        }
+      }
+    }
+
+    if (isActivationDialog || !mentionsAppBlocker || !hasDangerCue) return
+
+    val now = System.currentTimeMillis()
+    if (now - lastUninstallBlockAtMs < 1100L) return
+    lastUninstallBlockAtMs = now
+
+    performGlobalAction(GLOBAL_ACTION_BACK)
+    launchShield(
+      pkg = pkg,
+      appName = "Perlindungan Uninstall",
+      reasonTitle = "Perlindungan Uninstall Aktif",
+      reasonSubtitle = "Penghapusan atau penonaktifan izin App Blocker ditahan. Matikan fitur ini lewat Pengaturan di dalam App Blocker.",
+      statsText = "Device Admin + Accessibility Guard Aktif",
+      allowExtension = false
     )
   }
 
@@ -842,5 +1356,25 @@ class FocusAccessibilityService : AccessibilityService() {
   companion object {
     @Volatile
     var isServiceRunning: Boolean = false
+
+    @Volatile
+    private var promptAcceptedPkg: String? = null
+
+    @Volatile
+    private var promptAcceptedAtMs: Long = 0L
+
+    fun markIntendedPromptAccepted(pkg: String) {
+      promptAcceptedPkg = pkg
+      promptAcceptedAtMs = System.currentTimeMillis()
+    }
+
+    private fun consumeIntendedPromptAccepted(pkg: String): Boolean {
+      if (promptAcceptedPkg == pkg && System.currentTimeMillis() - promptAcceptedAtMs <= 5000L) {
+        promptAcceptedPkg = null
+        promptAcceptedAtMs = 0L
+        return true
+      }
+      return false
+    }
   }
 }

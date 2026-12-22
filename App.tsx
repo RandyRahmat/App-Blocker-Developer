@@ -24,6 +24,7 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { AppLockScreen } from './src/components/AppLockScreen';
 import { CommitmentGateModal } from './src/components/CommitmentGateModal';
 import { GroupBuilderModal } from './src/components/GroupBuilderModal';
+import { PauseShieldModal } from './src/components/PauseShieldModal';
 import { PermissionSetupSheet } from './src/components/PermissionSetupSheet';
 import { QuickFocusModal } from './src/components/QuickFocusModal';
 import { RuleBuilderModal } from './src/components/RuleBuilderModal';
@@ -36,6 +37,7 @@ import { DialogProvider, useDialog } from './src/context/DialogContext';
 import { ThemeProvider, useTheme } from './src/context/ThemeContext';
 import { useBlockerData } from './src/hooks/useBlockerData';
 import { useEngineHealth } from './src/hooks/useEngineHealth';
+import { disableNativeDeviceAdmin } from './modules/blocker-engine';
 import { FocusDashboardScreen } from './src/screens/FocusDashboardScreen';
 import { InsightsScreen } from './src/screens/InsightsScreen';
 import { RulesScreen } from './src/screens/RulesScreen';
@@ -70,13 +72,16 @@ import {
   AppLimitGroup,
   AppLimitRule,
   BlockerNotificationSettings,
+  FacebookFeatureShields,
   FocusSchedule,
+  InstagramFeatureShields,
   NewAppLimitRuleInput,
   NewFocusScheduleInput,
   NewWebsiteRuleInput,
   RulesSectionTab,
   ShortFeedMode,
   ShortFeedPlatformId,
+  TikTokFeatureShields,
   WebsiteRule,
 } from './src/types/blocker';
 import { triggerSubtleFeedback, triggerSuccessFeedback } from './src/utils/haptics';
@@ -110,6 +115,7 @@ function AppShell() {
   });
 
   const [quickFocusModalVisible, setQuickFocusModalVisible] = useState(false);
+  const [pauseModalVisible, setPauseModalVisible] = useState(false);
   const [ruleBuilderVisible, setRuleBuilderVisible] = useState(false);
   const [editingRule, setEditingRule] = useState<AppLimitRule | null>(null);
   const [scheduleModalVisible, setScheduleModalVisible] = useState(false);
@@ -134,6 +140,7 @@ function AppShell() {
   const [lockLoaded, setLockLoaded] = useState(false);
   const [isLocked, setIsLocked] = useState(true);
   const suppressNextBackgroundLockRef = useRef(false);
+  const pendingEnableUninstallRef = useRef(false);
 
   const [notificationSettings, setNotificationSettings] =
     useState<BlockerNotificationSettings>(DEFAULT_NOTIFICATION_SETTINGS);
@@ -193,18 +200,26 @@ function AppShell() {
     refreshInstalledApps,
     quickFocus,
     quickFocusRemainingMs,
+    isShieldPaused,
+    pauseRemainingMs,
     totalBudgetMinutes,
     usedMinutesToday,
     remainingBudgetMinutes,
     shortsBlockedToday,
     savedMinutesToday,
     streakDays,
-    toggleMasterShield,
+    pauseShield,
+    resumeShield,
     upsertAppRule,
     toggleAppRule,
     deleteAppRule,
     restoreAppRule,
     updateShortFeedRule,
+    setAppCategoryOverride,
+    toggleInstagramFeature,
+    toggleFacebookFeature,
+    toggleTikTokFeature,
+    toggleAdultContentBlock,
     upsertWebsiteRule,
     toggleWebsiteRule,
     deleteWebsiteRule,
@@ -221,22 +236,20 @@ function AppShell() {
     activeTheme,
     accentColor: colors.primary,
     strictnessLevel: commitmentSettings.strictnessLevel,
+    uninstallProtectionEnabled: commitmentSettings.uninstallProtectionEnabled,
     notificationSettings,
   });
 
   // Commitment guard helper for weakening/pausing active protections
   const requestCommitmentAuthorization = useCallback(
     (label: string, action: () => void) => {
-      const timeLocked =
-        commitmentSettings.strictUntilTimestamp !== null &&
-        commitmentSettings.strictUntilTimestamp > Date.now();
-      if (commitmentSettings.strictnessLevel === 'mindful' && !timeLocked) {
+      if (commitmentSettings.strictnessLevel === 'mindful') {
         action();
         return;
       }
       setGuardedAction({ label, run: action });
     },
-    [commitmentSettings.strictnessLevel, commitmentSettings.strictUntilTimestamp],
+    [commitmentSettings.strictnessLevel],
   );
 
   // Horizontal Pager setup (identical smoothness to WaferDev's Money Manager)
@@ -318,8 +331,8 @@ function AppShell() {
       usedMinutesToday,
       shortsBlockedToday,
       streakDays,
-      masterEnabled: state.masterEnabled,
-      quickFocusActive: quickFocus.active && quickFocusRemainingMs > 0,
+      masterEnabled: !isShieldPaused,
+      quickFocusActive: !isShieldPaused && quickFocus.active && quickFocusRemainingMs > 0,
       accentColor: colors.primary,
       template: notificationSettings.statusTemplate,
     }),
@@ -329,6 +342,7 @@ function AppShell() {
       shortsBlockedToday,
       streakDays,
       state.masterEnabled,
+      isShieldPaused,
       quickFocus.active,
       quickFocusRemainingMs,
       colors.primary,
@@ -414,17 +428,16 @@ function AppShell() {
 
   // Handlers with Commitment Guard protection
   const handleToggleMaster = useCallback(() => {
-    if (state.masterEnabled) {
-      requestCommitmentAuthorization('Menjeda seluruh Perisai Fokus', () => {
-        toggleMasterShield();
-        showToast('Perisai Fokus dijeda sementara', 'warning');
+    if (!isShieldPaused) {
+      requestCommitmentAuthorization('Mengaktifkan Mode Pause (jeda semua blokiran)', () => {
+        setPauseModalVisible(true);
       });
       return;
     }
-    toggleMasterShield();
+    resumeShield();
     triggerSuccessFeedback();
     showToast('Perisai Fokus kembali aktif', 'success');
-  }, [state.masterEnabled, requestCommitmentAuthorization, toggleMasterShield, showToast]);
+  }, [isShieldPaused, requestCommitmentAuthorization, resumeShield, showToast]);
 
   const handleSaveAppRule = useCallback(
     (input: NewAppLimitRuleInput, editingId?: string, afterSave?: () => void) => {
@@ -433,6 +446,7 @@ function AppShell() {
         : state.appRules.find((r) => r.packageName === input.packageName);
 
       const relaxingAlwaysBlock = Boolean(prevRule?.alwaysBlocked && !input.alwaysBlocked);
+      const disablingPrompt = Boolean(prevRule?.promptOnOpen && !input.promptOnOpen);
       const raisingQuota = Boolean(
         prevRule &&
           !prevRule.alwaysBlocked &&
@@ -440,12 +454,14 @@ function AppShell() {
           input.dailyLimitMinutes > prevRule.dailyLimitMinutes,
       );
 
-      // If user is relaxing an active rule (unlocking absolute block or raising quota), protect via commitment gate
-      if (prevRule && prevRule.isActive && (relaxingAlwaysBlock || raisingQuota)) {
+      // If user is relaxing an active rule (unlocking absolute block, disabling prompt, or raising quota), protect via commitment gate
+      if (prevRule && prevRule.isActive && (relaxingAlwaysBlock || disablingPrompt || raisingQuota)) {
         requestCommitmentAuthorization(
           relaxingAlwaysBlock
             ? `Mengubah Blokir Mutlak ${input.appName} menjadi aturan lain`
-            : `Menaikkan kuota ${input.appName} dari ${prevRule.dailyLimitMinutes}m ke ${input.dailyLimitMinutes}m`,
+            : disablingPrompt
+              ? `Mematikan Tanya Durasi sebelum masuk ${input.appName}`
+              : `Menaikkan kuota ${input.appName} dari ${prevRule.dailyLimitMinutes}m ke ${input.dailyLimitMinutes}m`,
           () => {
             upsertAppRule(input, editingId);
             afterSave?.();
@@ -555,6 +571,71 @@ function AppShell() {
       showToast('Mode Blokir Total diaktifkan', 'success');
     },
     [state.shortFeedRules, requestCommitmentAuthorization, updateShortFeedRule, showToast],
+  );
+
+  const handleToggleInstagramFeature = useCallback(
+    (key: keyof InstagramFeatureShields) => {
+      const currentlyEnabled = state.instagramFeatures[key];
+      const labels: Record<keyof InstagramFeatureShields, string> = {
+        blockExplore: 'Blokir Explore & Search Instagram',
+        blockStories: 'Blokir Instagram Stories',
+        blockSuggestions: 'Tahan Saran Feed Baru Instagram',
+      };
+      const label = labels[key];
+
+      if (currentlyEnabled) {
+        requestCommitmentAuthorization(`Mematikan ${label}`, () => {
+          toggleInstagramFeature(key);
+          showToast(`${label} dinonaktifkan`, 'warning');
+        });
+        return;
+      }
+
+      toggleInstagramFeature(key);
+      triggerSuccessFeedback();
+      showToast(`${label} aktif`, 'success');
+    },
+    [state.instagramFeatures, requestCommitmentAuthorization, toggleInstagramFeature, showToast],
+  );
+
+  const handleToggleFacebookFeature = useCallback(
+    (key: keyof FacebookFeatureShields) => {
+      const currentlyEnabled = state.facebookFeatures[key];
+      const label = 'Blokir Facebook Stories';
+
+      if (currentlyEnabled) {
+        requestCommitmentAuthorization(`Mematikan ${label}`, () => {
+          toggleFacebookFeature(key);
+          showToast(`${label} dinonaktifkan`, 'warning');
+        });
+        return;
+      }
+
+      toggleFacebookFeature(key);
+      triggerSuccessFeedback();
+      showToast(`${label} aktif`, 'success');
+    },
+    [state.facebookFeatures, requestCommitmentAuthorization, toggleFacebookFeature, showToast],
+  );
+
+  const handleToggleTikTokFeature = useCallback(
+    (key: keyof TikTokFeatureShields) => {
+      const currentlyEnabled = state.tiktokFeatures[key];
+      const label = 'Blokir TikTok Stories';
+
+      if (currentlyEnabled) {
+        requestCommitmentAuthorization(`Mematikan ${label}`, () => {
+          toggleTikTokFeature(key);
+          showToast(`${label} dinonaktifkan`, 'warning');
+        });
+        return;
+      }
+
+      toggleTikTokFeature(key);
+      triggerSuccessFeedback();
+      showToast(`${label} aktif`, 'success');
+    },
+    [state.tiktokFeatures, requestCommitmentAuthorization, toggleTikTokFeature, showToast],
   );
 
   const handleSaveGroup = useCallback(
@@ -744,6 +825,81 @@ function AppShell() {
     [commitmentSettings, requestCommitmentAuthorization, updateCommitmentSettings, showToast],
   );
 
+  useEffect(() => {
+    if (!engineHealth.permissions.deviceAdmin || !pendingEnableUninstallRef.current) return;
+    pendingEnableUninstallRef.current = false;
+    void updateCommitmentSettings({
+      ...commitmentSettings,
+      uninstallProtectionEnabled: true,
+    });
+    triggerSuccessFeedback();
+    showToast('Perlindungan Uninstall aktif (Device Admin + Aksesibilitas)', 'success');
+  }, [
+    engineHealth.permissions.deviceAdmin,
+    commitmentSettings,
+    updateCommitmentSettings,
+    showToast,
+  ]);
+
+  const handleToggleAdultContentBlock = useCallback(() => {
+    if (state.adultContentBlockEnabled) {
+      requestCommitmentAuthorization('Mematikan Blokir Konten Dewasa (NSFW)', () => {
+        toggleAdultContentBlock();
+        showToast('Blokir Konten Dewasa dinonaktifkan', 'warning');
+      });
+      return;
+    }
+    toggleAdultContentBlock();
+    triggerSuccessFeedback();
+    showToast('Blokir Konten Dewasa (NSFW) aktif', 'success');
+  }, [
+    state.adultContentBlockEnabled,
+    requestCommitmentAuthorization,
+    toggleAdultContentBlock,
+    showToast,
+  ]);
+
+  const handleToggleUninstallProtection = useCallback(() => {
+    if (!engineHealth.nativeAvailable) {
+      showToast('Perlindungan Uninstall hanya aktif di build APK Android', 'warning');
+      return;
+    }
+
+    if (!commitmentSettings.uninstallProtectionEnabled) {
+      if (!engineHealth.permissions.deviceAdmin) {
+        pendingEnableUninstallRef.current = true;
+        suppressNextBackgroundLockRef.current = true;
+        void engineHealth.openPermission('device_admin');
+        return;
+      }
+      void updateCommitmentSettings({
+        ...commitmentSettings,
+        uninstallProtectionEnabled: true,
+      });
+      triggerSuccessFeedback();
+      showToast('Perlindungan Uninstall aktif', 'success');
+      return;
+    }
+
+    requestCommitmentAuthorization('Mematikan Perlindungan Uninstall App Blocker', () => {
+      void (async () => {
+        await disableNativeDeviceAdmin();
+        await updateCommitmentSettings({
+          ...commitmentSettings,
+          uninstallProtectionEnabled: false,
+        });
+        await engineHealth.refreshPermissions();
+        showToast('Perlindungan Uninstall dinonaktifkan — App dapat dihapus normal', 'warning');
+      })();
+    });
+  }, [
+    engineHealth,
+    commitmentSettings,
+    updateCommitmentSettings,
+    requestCommitmentAuthorization,
+    showToast,
+  ]);
+
   const headerTitle =
     activeTab === 'focus'
       ? 'App Blocker'
@@ -889,6 +1045,8 @@ function AppShell() {
             <Animated.View style={[styles.pagePane, getPageAnimatedStyle(0)]}>
               <FocusDashboardScreen
                 masterEnabled={state.masterEnabled}
+                isShieldPaused={isShieldPaused}
+                pauseRemainingMs={pauseRemainingMs}
                 nativeAvailable={engineHealth.nativeAvailable}
                 coreReady={engineHealth.coreReady}
                 missingCoreCount={engineHealth.missingCoreCount}
@@ -907,6 +1065,9 @@ function AppShell() {
                 installedApps={installedApps}
                 shortFeedPlatforms={visibleShortFeedPlatforms}
                 shortFeedRules={state.shortFeedRules}
+                instagramFeatures={state.instagramFeatures}
+                facebookFeatures={state.facebookFeatures}
+                tiktokFeatures={state.tiktokFeatures}
                 todayLog={todayLog}
                 scrollToTopSignal={scrollTopSignals.focus}
                 onOpenPermissions={() => setPermissionsVisible(true)}
@@ -915,6 +1076,10 @@ function AppShell() {
                 onOpenAddRule={() => {
                   setEditingRule(null);
                   setRuleBuilderVisible(true);
+                }}
+                onOpenAddWebsite={() => {
+                  setEditingWebsite(null);
+                  setWebsiteModalVisible(true);
                 }}
                 onEditAppRule={(rule) => {
                   setEditingRule(rule);
@@ -926,9 +1091,26 @@ function AppShell() {
                   setGroupModalVisible(true);
                 }}
                 onToggleGroup={handleToggleGroup}
+                onEditSchedule={(sched) => {
+                  setEditingSchedule(sched);
+                  setScheduleModalVisible(true);
+                }}
+                onToggleSchedule={handleToggleSchedule}
                 onToggleShortFeed={handleToggleShortFeed}
+                onChangeShortFeedMode={handleChangeShortFeedMode}
+                onChangeShortFeedAllowance={(pid, min) => {
+                  updateShortFeedRule(pid, { allowanceMinutes: min });
+                  showToast(`Kuota mikro diubah ke ${min} menit`, 'info');
+                }}
+                onToggleInstagramFeature={handleToggleInstagramFeature}
+                onToggleFacebookFeature={handleToggleFacebookFeature}
+                onToggleTikTokFeature={handleToggleTikTokFeature}
                 onNavigateToShortFeeds={() => {
                   setRulesSectionTab('shorts');
+                  navigateToTab('rules');
+                }}
+                onNavigateToSchedules={() => {
+                  setRulesSectionTab('schedules');
                   navigateToTab('rules');
                 }}
                 onNavigateToAllRules={() => {
@@ -947,7 +1129,11 @@ function AppShell() {
                 installedApps={installedApps}
                 shortFeedPlatforms={visibleShortFeedPlatforms}
                 shortFeedRules={state.shortFeedRules}
+                instagramFeatures={state.instagramFeatures}
+                facebookFeatures={state.facebookFeatures}
+                tiktokFeatures={state.tiktokFeatures}
                 websiteRules={state.websiteRules}
+                adultContentBlockEnabled={Boolean(state.adultContentBlockEnabled)}
                 schedules={state.schedules}
                 todayLog={todayLog}
                 scrollToTopSignal={scrollTopSignals.rules}
@@ -971,6 +1157,9 @@ function AppShell() {
                 }}
                 onToggleGroup={handleToggleGroup}
                 onToggleShortFeed={handleToggleShortFeed}
+                onToggleInstagramFeature={handleToggleInstagramFeature}
+                onToggleFacebookFeature={handleToggleFacebookFeature}
+                onToggleTikTokFeature={handleToggleTikTokFeature}
                 onChangeShortFeedMode={handleChangeShortFeedMode}
                 onChangeShortFeedAllowance={(pid, min) => {
                   updateShortFeedRule(pid, { allowanceMinutes: min });
@@ -980,6 +1169,7 @@ function AppShell() {
                   setEditingWebsite(null);
                   setWebsiteModalVisible(true);
                 }}
+                onToggleAdultContentBlock={handleToggleAdultContentBlock}
                 onEditWebsite={(rule) => {
                   setEditingWebsite(rule);
                   setWebsiteModalVisible(true);
@@ -1002,7 +1192,14 @@ function AppShell() {
                 dailyLogs={state.dailyLogs}
                 appRules={visibleAppRules}
                 installedApps={allKnownApps}
-                shortFeedPlatforms={visibleShortFeedPlatforms}
+                appCategoryOverrides={state.appCategoryOverrides}
+                onUpdateAppCategory={(pkg, next) => {
+                  setAppCategoryOverride(pkg, next);
+                  showToast(
+                    next ? 'Kategori aplikasi diperbarui' : 'Kategori dikembalikan ke otomatis',
+                    'info',
+                  );
+                }}
                 todayIso={todayIso}
                 totalBudgetMinutes={totalBudgetMinutes}
                 streakDays={streakDays}
@@ -1119,6 +1316,21 @@ function AppShell() {
         onClose={() => setQuickFocusModalVisible(false)}
       />
 
+      <PauseShieldModal
+        visible={pauseModalVisible}
+        onSelectPause={(durationMinutes) => {
+          pauseShield(durationMinutes);
+          triggerSuccessFeedback();
+          showToast(
+            durationMinutes
+              ? `Mode Pause aktif selama ${durationMinutes} menit`
+              : 'Mode Pause aktif sampai dinyalakan lagi',
+            'warning',
+          );
+        }}
+        onClose={() => setPauseModalVisible(false)}
+      />
+
       <RuleBuilderModal
         visible={ruleBuilderVisible}
         nativeAvailable={engineHealth.nativeAvailable}
@@ -1140,6 +1352,7 @@ function AppShell() {
       <ScheduleFormModal
         visible={scheduleModalVisible}
         installedApps={installedApps}
+        websiteRules={state.websiteRules}
         editingSchedule={editingSchedule}
         onSave={handleSaveSchedule}
         onDelete={handleDeleteSchedule}
@@ -1189,12 +1402,21 @@ function AppShell() {
         nativeAvailable={engineHealth.nativeAvailable}
         coreReady={engineHealth.coreReady}
         missingCoreCount={engineHealth.missingCoreCount}
+        deviceAdminActive={engineHealth.permissions.deviceAdmin}
+        adultContentBlockEnabled={Boolean(state.adultContentBlockEnabled)}
         commitmentSettings={commitmentSettings}
         hasPin={hasPin}
         biometricSupport={biometricSupport}
         notificationSettings={notificationSettings}
         statusPreviewInfo={statusPreviewInfo}
         onOpenPermissions={() => setPermissionsVisible(true)}
+        onToggleUninstallProtection={handleToggleUninstallProtection}
+        onToggleAdultContentBlock={handleToggleAdultContentBlock}
+        onRepairDeviceAdmin={() => {
+          pendingEnableUninstallRef.current = true;
+          suppressNextBackgroundLockRef.current = true;
+          void engineHealth.openPermission('device_admin');
+        }}
         onUpdateCommitmentSettings={updateCommitmentSettings}
         onRequestChangeStrictness={handleRequestChangeStrictness}
         onUpdateNotificationSettings={updateNotificationSettings}
@@ -1205,7 +1427,6 @@ function AppShell() {
         visible={guardedAction !== null}
         actionLabel={guardedAction?.label ?? 'Konfirmasi perubahan aturan'}
         strictnessLevel={commitmentSettings.strictnessLevel}
-        strictUntilTimestamp={commitmentSettings.strictUntilTimestamp}
         hasPin={hasPin}
         biometricEnabled={commitmentSettings.biometricEnabled}
         biometricSupport={biometricSupport}

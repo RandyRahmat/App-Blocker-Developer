@@ -18,7 +18,6 @@ interface CommitmentGateModalProps {
   visible: boolean;
   actionLabel: string;
   strictnessLevel: StrictnessLevel;
-  strictUntilTimestamp: number | null;
   hasPin: boolean;
   biometricEnabled: boolean;
   biometricSupport: BiometricSupportInfo;
@@ -30,7 +29,6 @@ export function CommitmentGateModal({
   visible,
   actionLabel,
   strictnessLevel,
-  strictUntilTimestamp,
   hasPin,
   biometricEnabled,
   biometricSupport,
@@ -45,9 +43,6 @@ export function CommitmentGateModal({
   const [secondsLeft, setSecondsLeft] = useState(waitDuration);
   const [pin, setPin] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
-
-  const isTimeLocked =
-    strictUntilTimestamp !== null && strictUntilTimestamp > Date.now();
 
   useEffect(() => {
     if (!visible) return;
@@ -80,14 +75,14 @@ export function CommitmentGateModal({
   }, [visible, strictnessLevel, breathScale]);
 
   useEffect(() => {
-    if (!visible || isTimeLocked || (strictnessLevel === 'strict' && hasPin)) return;
+    if (!visible || (strictnessLevel === 'strict' && hasPin)) return;
     if (secondsLeft <= 0) return;
 
     const timer = setTimeout(() => {
       setSecondsLeft((prev) => Math.max(0, prev - 1));
     }, 1000);
     return () => clearTimeout(timer);
-  }, [visible, secondsLeft, isTimeLocked, strictnessLevel, hasPin]);
+  }, [visible, secondsLeft, strictnessLevel, hasPin]);
 
   const canProceedMindfulOrFriction = secondsLeft === 0;
 
@@ -128,25 +123,7 @@ export function CommitmentGateModal({
         contentContainerStyle={styles.body}
         keyboardShouldPersistTaps="handled"
       >
-        {isTimeLocked ? (
-          <View style={styles.lockedBox}>
-            <View style={styles.lockedIconBadge}>
-              <Ionicons name="lock-closed" size={28} color={colors.shield} />
-            </View>
-            <Text style={styles.lockedTitle}>Kunci Waktu Sedang Aktif</Text>
-            <Text style={styles.lockedDesc}>
-              Kamu mengaktifkan Kunci Komitmen Waktu hingga{' '}
-              {new Date(strictUntilTimestamp).toLocaleTimeString('id-ID', {
-                hour: '2-digit',
-                minute: '2-digit',
-              })}
-              . Aturan tidak dapat dimatikan sebelum jadwal selesai.
-            </Text>
-            <Pressable style={styles.keepFocusBtn} onPress={onClose}>
-              <Text style={styles.keepFocusBtnText}>Tetap Jaga Fokus</Text>
-            </Pressable>
-          </View>
-        ) : strictnessLevel === 'strict' && hasPin ? (
+        {strictnessLevel === 'strict' && hasPin ? (
           <View style={styles.pinWrap}>
             <Text style={styles.sectionTitle}>Masukkan PIN Komitmen</Text>
             <Text style={styles.sectionDesc}>
@@ -222,31 +199,6 @@ const createStyles = (colors: ThemeColors) =>
     body: {
       padding: 20,
       gap: 16,
-    },
-    lockedBox: {
-      alignItems: 'center',
-      paddingVertical: 12,
-      gap: 12,
-    },
-    lockedIconBadge: {
-      width: 60,
-      height: 60,
-      borderRadius: 30,
-      backgroundColor: colors.shieldBg,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    lockedTitle: {
-      fontSize: 17,
-      fontWeight: '700',
-      color: colors.text,
-      textAlign: 'center',
-    },
-    lockedDesc: {
-      fontSize: 13,
-      lineHeight: 19,
-      color: colors.textMuted,
-      textAlign: 'center',
     },
     pinWrap: {
       alignItems: 'center',

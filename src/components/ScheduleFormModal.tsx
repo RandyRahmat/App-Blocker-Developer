@@ -4,7 +4,7 @@ import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { DAY_SHORT_LABELS } from '../constants/defaults';
 import { ThemeColors } from '../constants/theme';
 import { useTheme } from '../context/ThemeContext';
-import { FocusSchedule, InstalledAppInfo, NewFocusScheduleInput } from '../types/blocker';
+import { FocusSchedule, InstalledAppInfo, NewFocusScheduleInput, WebsiteRule } from '../types/blocker';
 import { triggerSubtleFeedback } from '../utils/haptics';
 import { AppBadgeIcon } from './AppBadgeIcon';
 import {
@@ -16,6 +16,7 @@ import {
 interface ScheduleFormModalProps {
   visible: boolean;
   installedApps: InstalledAppInfo[];
+  websiteRules?: WebsiteRule[];
   editingSchedule: FocusSchedule | null;
   onSave: (input: NewFocusScheduleInput, editingId?: string) => void;
   onDelete?: (schedule: FocusSchedule) => void;
@@ -32,6 +33,7 @@ const TIME_PRESETS = [
 export function ScheduleFormModal({
   visible,
   installedApps,
+  websiteRules = [],
   editingSchedule,
   onSave,
   onDelete,
@@ -49,6 +51,7 @@ export function ScheduleFormModal({
   const [blockShortFeeds, setBlockShortFeeds] = useState(true);
   const [targetMode, setTargetMode] = useState<'selected' | 'all'>('selected');
   const [targetPackages, setTargetPackages] = useState<string[]>([]);
+  const [targetWebsites, setTargetWebsites] = useState<string[]>([]);
   const [appSearch, setAppSearch] = useState('');
   const [timeError, setTimeError] = useState<string | null>(null);
 
@@ -65,8 +68,12 @@ export function ScheduleFormModal({
       setEndMin(String(editingSchedule.endMinuteOfDay % 60).padStart(2, '0'));
       setBlockShortFeeds(editingSchedule.blockShortFeeds);
       const pkgs = editingSchedule.targetPackages ?? [];
+      const webs = editingSchedule.targetWebsites ?? [];
       setTargetPackages(pkgs);
-      setTargetMode(pkgs.length > 0 ? 'selected' : 'all');
+      setTargetWebsites(webs);
+      const isAllApps =
+        editingSchedule.blockAllApps ?? (pkgs.length === 0 && webs.length === 0);
+      setTargetMode(isAllApps ? 'all' : 'selected');
       return;
     }
 
@@ -78,6 +85,7 @@ export function ScheduleFormModal({
     setEndMin('00');
     setBlockShortFeeds(true);
     setTargetPackages([]);
+    setTargetWebsites([]);
     setTargetMode('selected');
   }, [visible, editingSchedule]);
 
@@ -107,6 +115,35 @@ export function ScheduleFormModal({
     );
   };
 
+  const toggleTargetWebsite = (pattern: string) => {
+    triggerSubtleFeedback(8);
+    setTimeError(null);
+    setTargetWebsites((prev) =>
+      prev.includes(pattern) ? prev.filter((p) => p !== pattern) : [...prev, pattern],
+    );
+  };
+
+  const scheduleWebsiteOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const list: { pattern: string; matchLabel: string }[] = [];
+    const labelFor = (mt?: WebsiteRule['matchType'], pat?: string) => {
+      const effective = mt ?? (pat && pat.includes('/') ? 'starting' : 'domain');
+      return effective === 'exact' ? 'Exact URL' : effective === 'starting' ? 'Starting URL' : 'Domain';
+    };
+
+    for (const w of websiteRules) {
+      if (!w.pattern || seen.has(w.pattern)) continue;
+      seen.add(w.pattern);
+      list.push({ pattern: w.pattern, matchLabel: labelFor(w.matchType, w.pattern) });
+    }
+    for (const p of targetWebsites) {
+      if (!p || seen.has(p)) continue;
+      seen.add(p);
+      list.push({ pattern: p, matchLabel: labelFor(undefined, p) });
+    }
+    return list;
+  }, [websiteRules, targetWebsites]);
+
   const toggleDay = (dayIdx: number) => {
     triggerSubtleFeedback(8);
     setDaysOfWeek((prev) =>
@@ -131,8 +168,15 @@ export function ScheduleFormModal({
       setTimeError('Jam mulai dan selesai tidak boleh sama.');
       return;
     }
-    if (targetMode === 'selected' && targetPackages.length === 0) {
-      setTimeError('Pilih minimal 1 aplikasi untuk diblokir mutlak, atau ubah ke "Semua App Berbatas".');
+    if (
+      targetMode === 'selected' &&
+      targetPackages.length === 0 &&
+      targetWebsites.length === 0 &&
+      !blockShortFeeds
+    ) {
+      setTimeError(
+        'Pilih minimal 1 aplikasi, website, atau aktifkan Short Feeds untuk jadwal ini.',
+      );
       return;
     }
     setTimeError(null);
@@ -144,7 +188,9 @@ export function ScheduleFormModal({
         startMinuteOfDay: sMin,
         endMinuteOfDay: eMin,
         blockShortFeeds,
+        blockAllApps: targetMode === 'all',
         targetPackages: targetMode === 'all' ? [] : targetPackages,
+        targetWebsites,
         isActive: editingSchedule ? editingSchedule.isActive : true,
       },
       editingSchedule?.id,
@@ -430,6 +476,57 @@ export function ScheduleFormModal({
             </>
           ) : null}
         </View>
+
+        <View style={styles.fieldGroup}>
+          <View style={styles.targetHeaderRow}>
+            <Text style={styles.label}>Website Diblokir Saat Jadwal</Text>
+            {targetWebsites.length > 0 ? (
+              <Pressable onPress={() => setTargetWebsites([])} hitSlop={8}>
+                <Text style={styles.resetTargetsText}>Reset ({targetWebsites.length})</Text>
+              </Pressable>
+            ) : null}
+          </View>
+
+          {scheduleWebsiteOptions.length > 0 ? (
+            <View style={styles.appCheckList}>
+              {scheduleWebsiteOptions.map((item) => {
+                const selected = targetWebsites.includes(item.pattern);
+                return (
+                  <Pressable
+                    key={item.pattern}
+                    style={[styles.appCheckRow, selected && styles.appCheckRowSelected]}
+                    onPress={() => toggleTargetWebsite(item.pattern)}
+                  >
+                    <View style={styles.appCheckLeft}>
+                      <View style={styles.siteIconBox}>
+                        <Ionicons
+                          name="globe-outline"
+                          size={15}
+                          color={selected ? colors.primary : colors.textMuted}
+                        />
+                      </View>
+                      <View style={styles.siteTextCol}>
+                        <Text style={styles.appCheckName} numberOfLines={1}>
+                          {item.pattern}
+                        </Text>
+                        <Text style={styles.siteMatchMeta}>{item.matchLabel}</Text>
+                      </View>
+                    </View>
+                    <Ionicons
+                      name={selected ? 'checkbox' : 'square-outline'}
+                      size={20}
+                      color={selected ? colors.primary : colors.textMuted}
+                    />
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : (
+            <Text style={styles.targetHelper}>
+              Belum ada website di daftar Blokir Website. Tambahkan website di tab Website terlebih dahulu untuk memilihnya di sini.
+            </Text>
+          )}
+        </View>
       </BottomSheetScrollView>
     </BottomSheetModal>
   );
@@ -703,5 +800,24 @@ const createStyles = (colors: ThemeColors) =>
       fontSize: 13.5,
       fontWeight: '600',
       color: colors.text,
+    },
+    siteIconBox: {
+      width: 28,
+      height: 28,
+      borderRadius: 7,
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.border,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    siteTextCol: {
+      flex: 1,
+      gap: 1,
+    },
+    siteMatchMeta: {
+      fontSize: 10.5,
+      color: colors.textMuted,
+      fontWeight: '600',
     },
   });

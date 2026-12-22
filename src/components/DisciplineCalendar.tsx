@@ -1,8 +1,7 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { DAY_SHORT_LABELS } from '../constants/defaults';
-import { ThemeColors } from '../constants/theme';
+import { ActiveTheme, ThemeColors } from '../constants/theme';
 import { useTheme } from '../context/ThemeContext';
 import { DailyFocusLog } from '../types/blocker';
 import { triggerSubtleFeedback } from '../utils/haptics';
@@ -11,8 +10,11 @@ import {
   estimateSavedMinutesForLog,
   evaluateDayDisciplineStatus,
   formatDateShortId,
+  formatDayMonthShortId,
   formatDurationMinutes,
-  formatMonthYearId,
+  getMonthShortLabelId,
+  getOffsetIsoDate,
+  parseIsoToLocalDate,
   sumRecordValues,
 } from '../utils/timeFormat';
 
@@ -20,213 +22,369 @@ interface DisciplineCalendarProps {
   dailyLogs: Record<string, DailyFocusLog>;
   todayIso: string;
   fallbackBudgetMinutes: number;
+  streakDays?: number;
+}
+
+const WEEKS_PER_VIEW = 18;
+const CELL_GAP = 3;
+const Y_AXIS_WIDTH = 24;
+const ROW_DAY_LABELS = ['', 'Sen', '', 'Rab', '', 'Jum', ''];
+
+type GraphLevel = 0 | 1 | 2 | 3 | 4 | 'over';
+
+interface GraphDayCell {
+  iso: string;
+  isFuture: boolean;
+  status: DayDisciplineStatus;
+  level: GraphLevel;
+  savedMinutes: number;
+}
+
+function hexToRgbChannels(hex: string): string {
+  const clean = hex.replace('#', '').trim();
+  const full =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : clean;
+  const parsed = Number.parseInt(full, 16);
+  if (Number.isNaN(parsed) || full.length !== 6) {
+    return '20, 184, 166';
+  }
+  const r = (parsed >> 16) & 255;
+  const g = (parsed >> 8) & 255;
+  const b = parsed & 255;
+  return `${r}, ${g}, ${b}`;
+}
+
+function getShieldRgb(theme: ActiveTheme): string {
+  return theme === 'light' ? '220, 38, 38' : '248, 113, 113';
+}
+
+function computeGraphLevel(
+  log: DailyFocusLog | undefined,
+  status: DayDisciplineStatus,
+  savedMinutes: number,
+  isFuture: boolean,
+): GraphLevel {
+  if (isFuture || status === 'empty' || !log) return 0;
+  if (status === 'over') return 'over';
+
+  const shorts = sumRecordValues(log.shortBlockedByPlatform);
+  const websites = sumRecordValues(log.websiteBlockedByPattern);
+  const score =
+    savedMinutes +
+    log.focusSessionMinutes +
+    (shorts + websites) * 3 +
+    (status === 'clean' ? 6 : 2);
+
+  if (score >= 55) return 4;
+  if (score >= 30) return 3;
+  if (score >= 12) return 2;
+  return 1;
+}
+
+function getCellBackground(
+  level: GraphLevel,
+  isFuture: boolean,
+  colors: ThemeColors,
+  activeTheme: ActiveTheme,
+): string {
+  if (isFuture) {
+    return colors.background;
+  }
+  if (level === 0) {
+    return colors.surfaceElevated;
+  }
+  if (level === 'over') {
+    const shieldRgb = getShieldRgb(activeTheme);
+    return `rgba(${shieldRgb}, ${activeTheme === 'light' ? 0.68 : 0.62})`;
+  }
+  const accentRgb = hexToRgbChannels(colors.primary);
+  const alphaMap: Record<1 | 2 | 3 | 4, number> =
+    activeTheme === 'light'
+      ? { 1: 0.22, 2: 0.45, 3: 0.72, 4: 1 }
+      : { 1: 0.24, 2: 0.46, 3: 0.72, 4: 0.96 };
+  return `rgba(${accentRgb}, ${alphaMap[level]})`;
 }
 
 export function DisciplineCalendar({
   dailyLogs,
   todayIso,
   fallbackBudgetMinutes,
+  streakDays = 0,
 }: DisciplineCalendarProps) {
-  const { colors } = useTheme();
+  const { colors, activeTheme } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
 
-  const initialYear = Number(todayIso.slice(0, 4)) || new Date().getFullYear();
-  const initialMonth = (Number(todayIso.slice(5, 7)) || new Date().getMonth() + 1) - 1;
+  const [weekOffset, setWeekOffset] = useState(0);
+  const [gridAreaWidth, setGridAreaWidth] = useState(296);
 
-  const [viewYear, setViewYear] = useState(initialYear);
-  const [viewMonth, setViewMonth] = useState(initialMonth);
-  const [selectedIso, setSelectedIso] = useState(todayIso);
+  const cellSize = useMemo(() => {
+    const raw = Math.floor((gridAreaWidth - (WEEKS_PER_VIEW - 1) * CELL_GAP) / WEEKS_PER_VIEW);
+    return Math.max(9, Math.min(18, raw));
+  }, [gridAreaWidth]);
 
-  const shiftMonth = (delta: number) => {
+  const cellRadius = Math.max(2.5, Math.round(cellSize * 0.24));
+
+  const {
+    weeks,
+    monthLabels,
+    rangeStartIso,
+    rangeEndIso,
+    activeDaysCount,
+    overDaysCount,
+    totalSavedRange,
+  } = useMemo(() => {
+    const todayDate = parseIsoToLocalDate(todayIso);
+    const todayDow = todayDate.getDay(); // 0 = Sun .. 6 = Sat
+    const currentWeekSundayIso = getOffsetIsoDate(-todayDow, todayIso);
+    const lastWeekSundayIso = getOffsetIsoDate(weekOffset * 7, currentWeekSundayIso);
+    const firstWeekSundayIso = getOffsetIsoDate(-(WEEKS_PER_VIEW - 1) * 7, lastWeekSundayIso);
+
+    const builtWeeks: GraphDayCell[][] = [];
+    const builtMonthLabels: { colIndex: number; label: string }[] = [];
+    let lastLabeledCol = -10;
+    let activeDays = 0;
+    let overDays = 0;
+    let savedSum = 0;
+
+    for (let w = 0; w < WEEKS_PER_VIEW; w += 1) {
+      const weekStartIso = getOffsetIsoDate(w * 7, firstWeekSundayIso);
+      const colCells: GraphDayCell[] = [];
+
+      for (let d = 0; d < 7; d += 1) {
+        const iso = getOffsetIsoDate(d, weekStartIso);
+        const isFuture = iso > todayIso;
+        const log = isFuture ? undefined : dailyLogs[iso];
+        const status = isFuture
+          ? 'empty'
+          : evaluateDayDisciplineStatus(log, fallbackBudgetMinutes);
+        const savedMinutes = isFuture ? 0 : estimateSavedMinutesForLog(log);
+        const level = computeGraphLevel(log, status, savedMinutes, isFuture);
+
+        if (!isFuture && status !== 'empty') {
+          if (status === 'over') overDays += 1;
+          else activeDays += 1;
+          savedSum += savedMinutes;
+        }
+
+        const dayNum = Number(iso.slice(8, 10));
+        if (
+          (dayNum === 1 || (w === 0 && d === 0)) &&
+          w - lastLabeledCol >= 3 &&
+          w <= WEEKS_PER_VIEW - 2
+        ) {
+          const monthIdx = (Number(iso.slice(5, 7)) || 1) - 1;
+          builtMonthLabels.push({
+            colIndex: w,
+            label: getMonthShortLabelId(monthIdx),
+          });
+          lastLabeledCol = w;
+        }
+
+        colCells.push({
+          iso,
+          isFuture,
+          status,
+          level,
+          savedMinutes,
+        });
+      }
+
+      builtWeeks.push(colCells);
+    }
+
+    const endCandidateIso = getOffsetIsoDate(6, lastWeekSundayIso);
+    return {
+      weeks: builtWeeks,
+      monthLabels: builtMonthLabels,
+      rangeStartIso: firstWeekSundayIso,
+      rangeEndIso: endCandidateIso > todayIso ? todayIso : endCandidateIso,
+      activeDaysCount: activeDays,
+      overDaysCount: overDays,
+      totalSavedRange: savedSum,
+    };
+  }, [dailyLogs, todayIso, fallbackBudgetMinutes, weekOffset]);
+
+  const shiftWindow = (deltaWeeks: number) => {
     triggerSubtleFeedback(8);
-    const nextDate = new Date(viewYear, viewMonth + delta, 1);
-    setViewYear(nextDate.getFullYear());
-    setViewMonth(nextDate.getMonth());
+    setWeekOffset((prev) => Math.min(0, prev + deltaWeeks));
   };
 
-  const { calendarCells, calendarWeeks } = useMemo(() => {
-    const firstDayOfWeek = new Date(viewYear, viewMonth, 1).getDay();
-    const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
-
-    const cells: {
-      key: string;
-      day: number | null;
-      iso: string | null;
-      status: DayDisciplineStatus;
-    }[] = [];
-
-    for (let i = 0; i < firstDayOfWeek; i += 1) {
-      cells.push({ key: `pad-start-${i}`, day: null, iso: null, status: 'empty' });
-    }
-
-    for (let day = 1; day <= daysInMonth; day += 1) {
-      const mStr = String(viewMonth + 1).padStart(2, '0');
-      const dStr = String(day).padStart(2, '0');
-      const iso = `${viewYear}-${mStr}-${dStr}`;
-      const status = evaluateDayDisciplineStatus(dailyLogs[iso], fallbackBudgetMinutes);
-      cells.push({ key: iso, day, iso, status });
-    }
-
-    let tailIdx = 0;
-    while (cells.length % 7 !== 0) {
-      cells.push({ key: `pad-end-${tailIdx}`, day: null, iso: null, status: 'empty' });
-      tailIdx += 1;
-    }
-
-    const weeks: (typeof cells)[] = [];
-    for (let i = 0; i < cells.length; i += 7) {
-      weeks.push(cells.slice(i, i + 7));
-    }
-
-    return { calendarCells: cells, calendarWeeks: weeks };
-  }, [viewYear, viewMonth, dailyLogs, fallbackBudgetMinutes]);
-
-  const monthSummary = useMemo(() => {
-    let cleanDays = 0;
-    let overDays = 0;
-    for (const cell of calendarCells) {
-      if (!cell.iso) continue;
-      if (cell.status === 'clean' || cell.status === 'warning') cleanDays += 1;
-      else if (cell.status === 'over') overDays += 1;
-    }
-    return { cleanDays, overDays };
-  }, [calendarCells]);
-
-  const selectedLog = dailyLogs[selectedIso];
-  const selectedUsedMin = selectedLog
-    ? Math.floor(sumRecordValues(selectedLog.usageSecondsByPkg) / 60)
-    : 0;
-  const selectedShorts = selectedLog
-    ? sumRecordValues(selectedLog.shortBlockedByPlatform)
-    : 0;
-  const selectedSavedMin = estimateSavedMinutesForLog(selectedLog);
+  const legendLevels: (0 | 1 | 2 | 3 | 4)[] = [0, 1, 2, 3, 4];
 
   return (
     <View style={styles.wrapper}>
-      <View style={styles.calendarCard}>
-        <View style={styles.monthHeader}>
-          <Pressable style={styles.navBtn} onPress={() => shiftMonth(-1)} hitSlop={8}>
-            <Ionicons name="chevron-back" size={18} color={colors.text} />
+      <View style={styles.graphCard}>
+        {/* Title & Streak Badge */}
+        <View style={styles.sectionHeaderRow}>
+          <Text style={styles.sectionTitle}>Kalender Disiplin</Text>
+          <View style={styles.streakBadge}>
+            <Ionicons name="flame-outline" size={13} color={colors.primary} />
+            <Text style={styles.streakBadgeText}>{streakDays}h Streak</Text>
+          </View>
+        </View>
+
+        {/* Header + Range Navigator */}
+        <View style={styles.headerRow}>
+          <Pressable
+            style={styles.navBtn}
+            onPress={() => shiftWindow(-12)}
+            hitSlop={8}
+            accessibilityLabel="Lihat 12 minggu sebelumnya"
+          >
+            <Ionicons name="chevron-back" size={17} color={colors.text} />
           </Pressable>
-          <View style={styles.monthTitleCol}>
-            <Text style={styles.monthTitle}>{formatMonthYearId(viewYear, viewMonth)}</Text>
-            <Text style={styles.monthSubtitle}>
-              {monthSummary.cleanDays} hari disiplin • {monthSummary.overDays} lewat kuota
+
+          <View style={styles.headerTitleCol}>
+            <Text style={styles.headerTitle}>
+              {formatDayMonthShortId(rangeStartIso)} – {formatDateShortId(rangeEndIso)}
+            </Text>
+            <Text style={styles.headerSubtitle}>
+              {activeDaysCount} hari disiplin • +{formatDurationMinutes(totalSavedRange)} hemat
+              {overDaysCount > 0 ? ` • ${overDaysCount} lewat` : ''}
             </Text>
           </View>
-          <Pressable style={styles.navBtn} onPress={() => shiftMonth(1)} hitSlop={8}>
-            <Ionicons name="chevron-forward" size={18} color={colors.text} />
-          </Pressable>
+
+          <View style={styles.headerRightActions}>
+            {weekOffset < 0 ? (
+              <Pressable
+                style={styles.todayChip}
+                onPress={() => {
+                  triggerSubtleFeedback(8);
+                  setWeekOffset(0);
+                }}
+              >
+                <Text style={styles.todayChipText}>Kini</Text>
+              </Pressable>
+            ) : null}
+            <Pressable
+              style={[styles.navBtn, weekOffset >= 0 && styles.navBtnDisabled]}
+              onPress={() => shiftWindow(12)}
+              disabled={weekOffset >= 0}
+              hitSlop={8}
+              accessibilityLabel="Lihat 12 minggu berikutnya"
+            >
+              <Ionicons
+                name="chevron-forward"
+                size={17}
+                color={weekOffset >= 0 ? colors.textMuted : colors.text}
+              />
+            </Pressable>
+          </View>
         </View>
 
-        <View style={styles.weekdaysRow}>
-          {DAY_SHORT_LABELS.map((lbl) => (
-            <View key={lbl} style={styles.weekdayCell}>
-              <Text style={styles.weekdayText}>{lbl}</Text>
+        {/* GitHub-Style Contribution Heatmap */}
+        <View style={styles.heatmapOuter}>
+          {/* Month Headers aligned over corresponding week columns */}
+          <View style={styles.monthLabelsRow}>
+            <View style={{ width: Y_AXIS_WIDTH }} />
+            <View style={styles.monthLabelsTrack}>
+              {monthLabels.map((m) => (
+                <Text
+                  key={`${m.colIndex}-${m.label}`}
+                  style={[
+                    styles.monthLabelText,
+                    { left: m.colIndex * (cellSize + CELL_GAP) },
+                  ]}
+                >
+                  {m.label}
+                </Text>
+              ))}
             </View>
-          ))}
-        </View>
+          </View>
 
-        <View style={styles.grid}>
-          {calendarWeeks.map((week, weekIdx) => (
-            <View key={`week-${weekIdx}`} style={styles.weekRow}>
-              {week.map((cell) => {
-                if (!cell.day || !cell.iso) {
-                  return <View key={cell.key} style={styles.dayCellPlaceholder} />;
+          <View style={styles.matrixRow}>
+            {/* Y-Axis Day Labels */}
+            <View style={[styles.yAxisCol, { gap: CELL_GAP }]}>
+              {ROW_DAY_LABELS.map((lbl, rowIdx) => (
+                <View key={`row-lbl-${rowIdx}`} style={[styles.yAxisSlot, { height: cellSize }]}>
+                  {lbl ? <Text style={styles.yAxisText}>{lbl}</Text> : null}
+                </View>
+              ))}
+            </View>
+
+            {/* Weeks x 7 Days Square Matrix */}
+            <View
+              style={[styles.weeksGrid, { gap: CELL_GAP }]}
+              onLayout={(e) => {
+                const w = e.nativeEvent.layout.width;
+                if (w > 0 && Math.abs(w - gridAreaWidth) > 1) {
+                  setGridAreaWidth(w);
                 }
+              }}
+            >
+              {weeks.map((weekCol, wIdx) => (
+                <View key={`w-${wIdx}`} style={[styles.weekColumn, { gap: CELL_GAP }]}>
+                  {weekCol.map((cell) => {
+                    const isToday = cell.iso === todayIso;
+                    const bgColor = getCellBackground(
+                      cell.level,
+                      cell.isFuture,
+                      colors,
+                      activeTheme,
+                    );
+                    const borderColor = isToday
+                      ? colors.textMuted
+                      : cell.isFuture
+                        ? 'transparent'
+                        : cell.level === 0
+                          ? colors.border
+                          : 'transparent';
 
-                const isToday = cell.iso === todayIso;
-                const isSelected = cell.iso === selectedIso;
-                const iso = cell.iso;
-
-                const statusBg =
-                  cell.status === 'clean'
-                    ? colors.safeBg
-                    : cell.status === 'warning'
-                      ? colors.warningBg
-                      : cell.status === 'over'
-                        ? colors.shieldBg
-                        : 'transparent';
-
-                const dotColor =
-                  cell.status === 'clean'
-                    ? colors.safe
-                    : cell.status === 'warning'
-                      ? colors.warning
-                      : cell.status === 'over'
-                        ? colors.shield
-                        : 'transparent';
-
-                return (
-                  <Pressable
-                    key={cell.key}
-                    style={[
-                      styles.dayCell,
-                      { backgroundColor: statusBg },
-                      isToday && styles.dayCellToday,
-                      isSelected && styles.dayCellSelected,
-                    ]}
-                    onPress={() => {
-                      triggerSubtleFeedback(8);
-                      setSelectedIso(iso);
-                    }}
-                  >
-                    <Text
-                      style={[
-                        styles.dayNumber,
-                        isSelected && { color: colors.primary },
-                      ]}
-                    >
-                      {cell.day}
-                    </Text>
-                    <View style={[styles.statusDot, { backgroundColor: dotColor }]} />
-                  </Pressable>
-                );
-              })}
+                    return (
+                      <View
+                        key={cell.iso}
+                        style={{
+                          width: cellSize,
+                          height: cellSize,
+                          borderRadius: cellRadius,
+                          backgroundColor: bgColor,
+                          borderWidth: 1,
+                          borderColor,
+                        }}
+                      />
+                    );
+                  })}
+                </View>
+              ))}
             </View>
-          ))}
+          </View>
         </View>
 
+        {/* GitHub Intensity Legend */}
         <View style={styles.legendRow}>
-          <View style={styles.legendItem}>
-            <View style={[styles.legendDot, { backgroundColor: colors.safe }]} />
-            <Text style={styles.legendText}>Sesuai Kuota</Text>
+          <View style={styles.legendScale}>
+            <Text style={styles.legendText}>Sepi</Text>
+            {legendLevels.map((lvl) => (
+              <View
+                key={`leg-${lvl}`}
+                style={[
+                  styles.legendSquare,
+                  {
+                    backgroundColor: getCellBackground(lvl, false, colors, activeTheme),
+                    borderColor: lvl === 0 ? colors.border : 'transparent',
+                    borderWidth: lvl === 0 ? 1 : 0,
+                  },
+                ]}
+              />
+            ))}
+            <Text style={styles.legendText}>Fokus</Text>
           </View>
-          <View style={styles.legendItem}>
-            <View style={[styles.legendDot, { backgroundColor: colors.warning }]} />
-            <Text style={styles.legendText}>Hampir Batas</Text>
-          </View>
-          <View style={styles.legendItem}>
-            <View style={[styles.legendDot, { backgroundColor: colors.shield }]} />
+
+          <View style={styles.legendOverGroup}>
+            <View
+              style={[
+                styles.legendSquare,
+                {
+                  backgroundColor: getCellBackground('over', false, colors, activeTheme),
+                },
+              ]}
+            />
             <Text style={styles.legendText}>Lewat Kuota</Text>
-          </View>
-        </View>
-      </View>
-
-      <View style={styles.detailCard}>
-        <View style={styles.detailHeader}>
-          <Ionicons name="calendar-outline" size={17} color={colors.primary} />
-          <Text style={styles.detailTitle}>Rincian {formatDateShortId(selectedIso)}</Text>
-        </View>
-
-        <View style={styles.detailGrid}>
-          <View style={styles.detailStatBox}>
-            <Text style={styles.detailStatLabel}>Terpakai</Text>
-            <Text style={styles.detailStatValue}>
-              {formatDurationMinutes(selectedUsedMin)}
-            </Text>
-          </View>
-          <View style={styles.detailStatBox}>
-            <Text style={styles.detailStatLabel}>Short Ditahan</Text>
-            <Text style={[styles.detailStatValue, { color: colors.primary }]}>
-              {selectedShorts}×
-            </Text>
-          </View>
-          <View style={styles.detailStatBox}>
-            <Text style={styles.detailStatLabel}>Waktu Hemat</Text>
-            <Text style={[styles.detailStatValue, { color: colors.safe }]}>
-              +{formatDurationMinutes(selectedSavedMin)}
-            </Text>
           </View>
         </View>
       </View>
@@ -239,160 +397,161 @@ const createStyles = (colors: ThemeColors) =>
     wrapper: {
       gap: 12,
     },
-    calendarCard: {
+    graphCard: {
       backgroundColor: colors.surface,
       borderRadius: 15,
       borderWidth: 1,
       borderColor: colors.border,
-      padding: 14,
+      padding: 15,
       gap: 12,
     },
-    monthHeader: {
+    sectionHeaderRow: {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
+      gap: 8,
+    },
+    sectionTitle: {
+      fontSize: 14.5,
+      fontWeight: '700',
+      color: colors.text,
+    },
+    streakBadge: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      backgroundColor: colors.primaryLight,
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+      borderRadius: 999,
+    },
+    streakBadgeText: {
+      fontSize: 11,
+      fontWeight: '700',
+      color: colors.primary,
+      fontVariant: ['tabular-nums'],
+    },
+    headerRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
     },
     navBtn: {
-      width: 34,
-      height: 34,
-      borderRadius: 11,
+      width: 32,
+      height: 32,
+      borderRadius: 10,
       backgroundColor: colors.surfaceElevated,
       borderWidth: 1,
       borderColor: colors.border,
       alignItems: 'center',
       justifyContent: 'center',
     },
-    monthTitleCol: {
+    navBtnDisabled: {
+      opacity: 0.45,
+    },
+    headerTitleCol: {
+      flex: 1,
       alignItems: 'center',
     },
-    monthTitle: {
-      fontSize: 15.5,
+    headerTitle: {
+      fontSize: 14.5,
       fontWeight: '700',
       color: colors.text,
+      fontVariant: ['tabular-nums'],
     },
-    monthSubtitle: {
+    headerSubtitle: {
       fontSize: 11.5,
       color: colors.textMuted,
       marginTop: 2,
       fontVariant: ['tabular-nums'],
     },
-    weekdaysRow: {
+    headerRightActions: {
       flexDirection: 'row',
-      gap: 4,
-    },
-    weekdayCell: {
-      flex: 1,
       alignItems: 'center',
-      paddingVertical: 2,
+      gap: 6,
     },
-    weekdayText: {
-      textAlign: 'center',
+    todayChip: {
+      paddingHorizontal: 8,
+      paddingVertical: 5,
+      borderRadius: 8,
+      backgroundColor: colors.primaryLight,
+    },
+    todayChipText: {
       fontSize: 11,
       fontWeight: '700',
-      color: colors.textMuted,
+      color: colors.primary,
     },
-    grid: {
+    heatmapOuter: {
       gap: 5,
     },
-    weekRow: {
+    monthLabelsRow: {
       flexDirection: 'row',
-      gap: 4,
-    },
-    dayCellPlaceholder: {
-      flex: 1,
-      height: 44,
-    },
-    dayCell: {
-      flex: 1,
-      height: 44,
-      borderRadius: 11,
       alignItems: 'center',
+      height: 15,
+    },
+    monthLabelsTrack: {
+      flex: 1,
+      height: 15,
+      position: 'relative',
+    },
+    monthLabelText: {
+      position: 'absolute',
+      top: 0,
+      fontSize: 10,
+      fontWeight: '600',
+      color: colors.textMuted,
+    },
+    matrixRow: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+    },
+    yAxisCol: {
+      width: Y_AXIS_WIDTH,
+      justifyContent: 'flex-start',
+    },
+    yAxisSlot: {
       justifyContent: 'center',
-      gap: 3,
-      borderWidth: 1.5,
-      borderColor: 'transparent',
     },
-    dayCellToday: {
-      borderColor: colors.border,
+    yAxisText: {
+      fontSize: 9.5,
+      fontWeight: '600',
+      color: colors.textMuted,
     },
-    dayCellSelected: {
-      borderColor: colors.primary,
+    weeksGrid: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'flex-start',
     },
-    dayNumber: {
-      fontSize: 13,
-      fontWeight: '700',
-      color: colors.text,
-      fontVariant: ['tabular-nums'],
-    },
-    statusDot: {
-      width: 5,
-      height: 5,
-      borderRadius: 2.5,
+    weekColumn: {
+      flexDirection: 'column',
     },
     legendRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      justifyContent: 'center',
-      gap: 14,
-      paddingTop: 8,
+      justifyContent: 'space-between',
+      paddingTop: 9,
       borderTopWidth: 1,
       borderTopColor: colors.border,
     },
-    legendItem: {
+    legendScale: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+    },
+    legendOverGroup: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 5,
     },
-    legendDot: {
-      width: 7,
-      height: 7,
-      borderRadius: 3.5,
+    legendSquare: {
+      width: 11,
+      height: 11,
+      borderRadius: 3,
     },
     legendText: {
-      fontSize: 11,
+      fontSize: 10.5,
       color: colors.textMuted,
       fontWeight: '600',
-    },
-    detailCard: {
-      backgroundColor: colors.surface,
-      borderRadius: 14,
-      borderWidth: 1,
-      borderColor: colors.border,
-      padding: 14,
-      gap: 11,
-    },
-    detailHeader: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 7,
-    },
-    detailTitle: {
-      fontSize: 14,
-      fontWeight: '700',
-      color: colors.text,
-    },
-    detailGrid: {
-      flexDirection: 'row',
-      gap: 8,
-    },
-    detailStatBox: {
-      flex: 1,
-      backgroundColor: colors.surfaceElevated,
-      borderRadius: 11,
-      borderWidth: 1,
-      borderColor: colors.border,
-      padding: 10,
-      alignItems: 'center',
-      gap: 3,
-    },
-    detailStatLabel: {
-      fontSize: 11,
-      color: colors.textMuted,
-    },
-    detailStatValue: {
-      fontSize: 14,
-      fontWeight: '700',
-      color: colors.text,
-      fontVariant: ['tabular-nums'],
     },
   });
